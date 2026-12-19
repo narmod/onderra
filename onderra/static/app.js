@@ -1,0 +1,993 @@
+/* Onderra — web app. Pas de framework : des vues en gabarits et un lecteur. */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const DAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+const SKINS = [
+  { id: "studio", name: "Studio", sw: "linear-gradient(135deg,#f2b44c,#151824 70%)" },
+  { id: "bakelite", name: "Bakélite", sw: "linear-gradient(135deg,#e8a454,#6b3a1f 60%)" },
+  { id: "cassette", name: "Cassette", sw: "linear-gradient(135deg,#7fd1c7,#f0a35e)" },
+  { id: "vinyle", name: "Vinyle", sw: "radial-gradient(circle,#c63b3b 0 22%,#111 23%)" },
+  { id: "neon", name: "Néon", sw: "linear-gradient(135deg,#ff4fd8,#3df2ff)" },
+  { id: "papier", name: "Papier", sw: "linear-gradient(135deg,#f6f1e7,#b2452c)" },
+];
+const ICON = {
+  play: '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>',
+  starFill: '<svg viewBox="0 0 24 24" style="fill:currentColor"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>',
+  rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" style="fill:currentColor"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg>',
+  dl: '<svg viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="m15 5 4 4L8 20H4v-4z"/></svg>',
+};
+
+// ------------------------------------------------------------------ API
+async function api(path, opts = {}) {
+  const o = { headers: {}, ...opts };
+  if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
+  const r = await fetch("api/" + path, o);
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch (_) {}
+    const e = new Error(msg); e.status = r.status; throw e;
+  }
+  return r.json();
+}
+const toastEl = () => $("#toast");
+let toastT;
+function toast(msg) {
+  const t = toastEl(); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+// ------------------------------------------------------------------ formats
+const pad = (n) => String(n).padStart(2, "0");
+const hm = (ts) => { const d = new Date(ts * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+function dur(sec, signed = false) {
+  if (!isFinite(sec)) return "";
+  const s = Math.max(0, Math.round(Math.abs(sec)));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  const out = h ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+  return signed && sec < 0 ? "−" + out : out;
+}
+function human(sec) {
+  sec = Math.round(sec / 60);
+  if (sec < 60) return `${sec} min`;
+  const h = Math.floor(sec / 60), m = sec % 60;
+  return m ? `${h} h ${pad(m)}` : `${h} h`;
+}
+function dayLabel(ts) {
+  const d = new Date(ts * 1000), t = new Date();
+  const diff = Math.round((new Date(d.toDateString()) - new Date(t.toDateString())) / 864e5);
+  if (diff === 0) return "aujourd'hui";
+  if (diff === -1) return "hier";
+  if (diff === 1) return "demain";
+  return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+}
+const bytes = (n) => n > 1e9 ? (n / 1e9).toFixed(1) + " Go" : n > 1e6 ? Math.round(n / 1e6) + " Mo" : Math.round(n / 1e3) + " ko";
+function initials(name) {
+  const words = (name || "?").replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter((w) => w && !/^(la|le|les|de|du|des|the)$/i.test(w));
+  if (words.length > 1) return esc((words[0][0] + words[1][0]).toUpperCase());
+  const w = words[0] || "?";
+  return esc(w.length <= 4 ? w.toUpperCase() : w[0].toUpperCase() + w[1].toLowerCase());
+}
+function hue(name) { let h = 0; for (const c of name || "") h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function tint(name) { const h = hue(name); return `background-image:linear-gradient(135deg,hsl(${h} 55% 46%),hsl(${(h + 40) % 360} 60% 28%));color:#fff`; }
+function logo(st, cls = "logo") {
+  const url = st && st.favicon;
+  return url ? `<div class="${cls}" style="background-image:url('${esc(url)}')"></div>`
+             : `<div class="${cls}" style="${tint(st && st.name)}">${initials(st && st.name)}</div>`;
+}
+const now = () => Date.now() / 1000;
+
+// ------------------------------------------------------------------ état
+const S = { settings: {}, stations: [], feedToken: "", installEvt: null };
+
+// ------------------------------------------------------------------ lecteur
+const audio = () => $("#audio");
+const P = {
+  cur: null, hls: null, mode: null, buf: null, bufAt: 0, loading: false, speed: 1,
+  sleepAt: 0, lastSave: 0, history: { shows: [], tracks: [] }, dragging: null,
+
+  isLive() { return this.cur && this.cur.kind === "live"; },
+  seekStart() { const a = audio(); return a.seekable.length ? a.seekable.start(0) : 0; },
+  seekEnd() { const a = audio(); return a.seekable.length ? a.seekable.end(a.seekable.length - 1) : 0; },
+  wall() { // heure murale de ce qu'on entend
+    if (!this.isLive()) return null;
+    if (this.mode !== "hls" || !this.buf || !this.buf.first) return now() - 4;
+    const a = audio();
+    // heure exacte grâce aux balises PROGRAM-DATE-TIME du tampon
+    if (this.hls && this.hls.playingDate) return this.hls.playingDate.getTime() / 1000;
+    if (a.getStartDate) { const d = a.getStartDate().getTime(); if (d && isFinite(d)) return d / 1000 + a.currentTime; }
+    return this.buf.first + (a.currentTime - this.seekStart());
+  },
+
+  async playStation(st, { at = null, open = false } = {}) {
+    this.stop(false);
+    this.cur = { kind: "live", station: st, title: st.name, art: st.favicon, id: st.id };
+    this.render(); if (open) openPlayer();
+    this.setLoading(true);
+    try { this.buf = await api(`stations/${encodeURIComponent(st.id)}/tune`, { method: "POST" }); }
+    catch (e) { toast(e.message); }
+    const ready = await this.waitBuffer(at ? 25 : 2.5);
+    if (this.cur?.id !== st.id) return;
+    if (ready) this.loadHls(at);
+    else if (at) { toast("Ce moment n'est pas dans le tampon"); this.loadDirect(); }
+    else this.loadDirect();
+    this.loadHistory();
+  },
+
+  async waitBuffer(maxSec) {
+    const t0 = now(), id = this.cur.id;
+    while (now() - t0 < maxSec && this.cur?.id === id) {
+      try { this.buf = await api(`stations/${encodeURIComponent(id)}/buffer`); this.bufAt = now(); } catch (_) {}
+      if (this.buf && this.buf.live) return true;
+      await new Promise((r) => setTimeout(r, 900));
+    }
+    return !!(this.buf && this.buf.live);
+  },
+
+  loadDirect() {
+    // en attendant le tampon : flux d'origine, pour un démarrage immédiat
+    this.mode = "direct";
+    const a = audio(); a.src = this.cur.station.url; a.playbackRate = 1;
+    a.play().catch(() => this.setLoading(false));
+    this.render();
+  },
+
+  loadHls(at = null, autoplay = true) {
+    const id = this.cur.id;
+    const url = `api/stations/${encodeURIComponent(id)}/live.m3u8` + (at ? `?at=${at}` : "");
+    const a = audio();
+    this.destroyHls();
+    this.mode = "hls";
+    // Safari/iPhone : lecteur HLS natif (lecture en arrière-plan fiable) ; ailleurs hls.js
+    const ua = navigator.userAgent;
+    const apple = /iPhone|iPad|iPod/.test(ua) || (/Safari/.test(ua) && !/Chrome|Chromium|Edg|Android|Firefox/.test(ua));
+    const native = a.canPlayType("application/vnd.apple.mpegurl") && apple;
+    if (!native && window.Hls && Hls.isSupported()) {
+      const h = new Hls({ liveDurationInfinity: true, liveSyncDurationCount: 3, maxBufferLength: 90, maxMaxBufferLength: 240,
+        backBufferLength: 600, manifestLoadingMaxRetry: 6, levelLoadingMaxRetry: 8, fragLoadingMaxRetry: 8 });
+      this.hls = h;
+      h.on(Hls.Events.ERROR, (_, d) => {
+        if (!d.fatal) return;
+        if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError();
+        else setTimeout(() => this.cur?.id === id && this.loadHls(this.wall()), 2500);
+      });
+      h.loadSource(url); h.attachMedia(a);
+    } else {
+      a.src = url;
+    }
+    if (at) {
+      const target = at;
+      a.addEventListener("loadedmetadata", () => setTimeout(() => {
+        if (Math.abs((this.wall() || 0) - target) > 12) this.seekWall(target);
+      }, 300), { once: true });
+    }
+    if (autoplay) a.play().catch(() => this.setLoading(false));
+    this.render();
+  },
+
+  playFile(item) {
+    // item : {kind:'episode'|'rec', url, title, sub, art, key, duration, position}
+    this.stop(false);
+    this.cur = item; this.mode = "file";
+    const a = audio(); a.src = item.url;
+    a.playbackRate = this.speed;
+    if (item.position && (!item.duration || item.position < item.duration - 30)) {
+      a.addEventListener("loadedmetadata", () => { a.currentTime = item.position; }, { once: true });
+    }
+    a.play().catch(() => {});
+    this.render();
+  },
+
+  destroyHls() { if (this.hls) { this.hls.destroy(); this.hls = null; } },
+  stop(clear = true) {
+    this.saveProgress(true);
+    this.destroyHls();
+    const a = audio(); a.pause(); a.removeAttribute("src"); a.load();
+    if (clear) { this.cur = null; this.render(); }
+  },
+  toggle() {
+    const a = audio();
+    if (!this.cur) return;
+    if (a.paused) {
+      if (this.isLive() && this.mode === "direct") { this.loadDirect(); return; }
+      a.play().catch(() => {});
+    } else a.pause();
+  },
+
+  seekWall(T) {
+    if (!this.isLive()) return;
+    if (this.mode !== "hls") {
+      if (this.buf && this.buf.first && T >= this.buf.first) this.loadHls(T);
+      else toast("Retour en arrière disponible dans quelques secondes");
+      return;
+    }
+    const b = this.buf; if (!b || !b.first) return;
+    const target = Math.max(b.first, Math.min(T, (b.live || now()) - 6));
+    const a = audio(), w = this.wall();
+    a.currentTime = Math.max(0, a.currentTime + (target - w));
+  },
+  jump(sec) {
+    if (this.isLive()) {
+      const w = this.wall();
+      if (sec > 0 && this.liveOffset() < sec + 8) return this.goLive();
+      this.seekWall(w + sec);
+    } else {
+      const a = audio(); a.currentTime = Math.max(0, Math.min(a.duration || 1e9, a.currentTime + sec));
+    }
+  },
+  goLive() {
+    if (!this.isLive()) return;
+    if (this.mode !== "hls") return;
+    const a = audio();
+    if (this.hls && this.hls.liveSyncPosition) a.currentTime = this.hls.liveSyncPosition;
+    else a.currentTime = Math.max(this.seekStart(), this.seekEnd() - 15);
+    a.play().catch(() => {});
+  },
+  liveOffset() {
+    if (!this.isLive() || this.mode !== "hls" || !this.buf) return 0;
+    return Math.max(0, now() - this.wall() - 14);
+  },
+
+  async loadHistory() {
+    if (!this.isLive()) return;
+    try { this.history = await api(`stations/${encodeURIComponent(this.cur.id)}/history?since=${(this.buf?.first || now() - 3600) - 60}`); } catch (_) {}
+  },
+  onAir(at) {
+    const h = this.history.shows || [];
+    return h.find((s) => s.start <= at && s.end > at) || (this.cur?.station?.on_air && this.cur.station.on_air.start <= at && this.cur.station.on_air.end > at ? this.cur.station.on_air : null);
+  },
+  trackAt(at) {
+    const t = (this.history.tracks || []).filter((x) => x.at <= at + 10);
+    const last = t[t.length - 1];
+    return last && at - last.at < 900 ? last.title : (this.cur?.station?.now_playing && !this.history.tracks?.length ? this.cur.station.now_playing.title : "");
+  },
+
+  saveProgress(force = false) {
+    const c = this.cur; if (!c || c.kind === "live" || !c.key) return;
+    const a = audio(); if (!a.duration || !isFinite(a.duration)) return;
+    if (!force && now() - this.lastSave < 15) return;
+    this.lastSave = now();
+    const done = a.currentTime > a.duration - 45;
+    api("progress", { method: "PUT", body: { item: c.key, position: a.currentTime, duration: a.duration, done } }).catch(() => {});
+  },
+
+  setLoading(v) { this.loading = v; $("#player").classList.toggle("loading", v); $("#mini").classList.toggle("loading", v); },
+
+  // ---------------------------------------------------- affichage
+  render() {
+    const c = this.cur, mini = $("#mini");
+    if (!c) { mini.classList.add("hidden"); closePlayer(); return; }
+    mini.classList.remove("hidden");
+    const a = audio();
+    const paused = a.paused;
+    document.body.classList.toggle("paused", paused);
+    $(".mini-play").innerHTML = paused ? ICON.play : ICON.pause;
+    $(".ctl.play").innerHTML = paused ? ICON.play : ICON.pause;
+    const live = this.isLive();
+    const w = this.wall();
+    const show = live ? this.onAir(w) : null;
+    const track = live ? this.trackAt(w) : "";
+    const title = live ? (show ? show.title : c.title) : c.title;
+    const sub = live ? (show ? c.title + (show.subtitle ? " · " + show.subtitle : "") : (track || "En direct")) : c.sub || "";
+    $(".mini-art").src = c.art || "icons/icon-192.png";
+    $(".mini-text b").textContent = title;
+    $(".mini-text small").textContent = sub;
+    const ml = $(".mini-live");
+    if (live) {
+      const off = this.liveOffset();
+      ml.textContent = off > 20 ? "−" + dur(off) : "DIRECT"; ml.classList.toggle("on", off <= 20);
+    } else ml.textContent = "";
+    // lecteur plein écran
+    $(".player-source").textContent = live ? (this.mode === "hls" ? `${c.title} · tampon` : `${c.title} · direct`) : (c.kind === "rec" ? "Enregistrement" : "Podcast");
+    $(".p-title").textContent = title;
+    $(".p-sub").textContent = live ? (show ? c.title : "") : c.sub || "";
+    $(".p-track").textContent = live && track ? "♪ " + track : "";
+    $("#player").style.setProperty("--art", c.art ? `url('${c.art}')` : "none");
+    $$("[data-act=showstart],[data-act=clip],[data-act=rec],[data-act=live]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
+    $("[data-act=speed]").classList.toggle("hidden", live);
+    $("[data-act=speed]").textContent = this.speed + "×";
+    $("[data-act=showstart]").classList.toggle("hidden", !live || !show || !this.buf?.first || show.start < this.buf.first - 5);
+    $("[data-act=sleep]").textContent = this.sleepAt ? `☾ ${Math.ceil((this.sleepAt - now()) / 60)} min` : "☾ Minuterie";
+    $(".live-btn").classList.toggle("on", live && this.liveOffset() <= 20);
+    this.renderTimeline();
+    updateStage();
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({ title, artist: live ? c.title : (c.sub || ""), album: "Onderra",
+        artwork: [{ src: c.art || "icons/icon-512.png", sizes: "512x512" }] });
+    }
+  },
+
+  range() {
+    const a = audio();
+    if (this.isLive()) {
+      const b = this.buf || {};
+      const end = now();
+      const start = this.mode === "hls" && b.first ? b.first : end - 60;
+      return { start, end, pos: this.wall() || end };
+    }
+    return { start: 0, end: a.duration && isFinite(a.duration) ? a.duration : 0, pos: a.currentTime };
+  },
+  renderTimeline() {
+    const r = this.range(), span = Math.max(1, r.end - r.start);
+    const pos = this.dragging != null ? this.dragging : r.pos;
+    const f = Math.max(0, Math.min(1, (pos - r.start) / span));
+    $(".tl-fill").style.width = f * 100 + "%";
+    $(".tl-head").style.left = f * 100 + "%";
+    $(".mini-progress i").style.width = (this.isLive() ? (this.mode === "hls" ? f : 1) : f) * 100 + "%";
+    if (this.isLive()) {
+      const off = Math.max(0, r.end - pos - 14);
+      $(".tl-left").textContent = this.mode === "hls" ? hm(r.start) : "";
+      const mid = $(".tl-mid");
+      mid.textContent = off > 20 ? `${hm(pos)} · −${dur(off)}` : "● EN DIRECT";
+      mid.classList.toggle("live", off <= 20);
+      $(".tl-right").textContent = hm(r.end);
+      const marks = (this.history.shows || []).filter((s) => s.start > r.start && s.start < r.end);
+      $(".tl-shows").innerHTML = marks.map((s) => `<i style="left:${((s.start - r.start) / span) * 100}%" title="${esc(s.title)}"></i>`).join("");
+    } else {
+      $(".tl-left").textContent = dur(pos);
+      $(".tl-mid").textContent = ""; $(".tl-mid").classList.remove("live");
+      $(".tl-right").textContent = r.end ? "−" + dur(r.end - pos) : "";
+      $(".tl-shows").innerHTML = "";
+    }
+  },
+};
+
+// glisser sur la frise
+function bindTimeline() {
+  const bar = $(".tl-bar");
+  const posFrom = (e) => {
+    const rect = bar.getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const r = P.range(); return r.start + f * (r.end - r.start);
+  };
+  bar.addEventListener("pointerdown", (e) => { bar.setPointerCapture(e.pointerId); P.dragging = posFrom(e); P.renderTimeline(); });
+  bar.addEventListener("pointermove", (e) => { if (P.dragging != null) { P.dragging = posFrom(e); P.renderTimeline(); } });
+  const end = (e) => {
+    if (P.dragging == null) return;
+    const t = posFrom(e); P.dragging = null;
+    if (P.isLive()) { if (now() - t < 20) P.goLive(); else P.seekWall(t); }
+    else audio().currentTime = t;
+    P.renderTimeline();
+  };
+  bar.addEventListener("pointerup", end); bar.addEventListener("pointercancel", () => { P.dragging = null; });
+}
+
+// ------------------------------------------------------------------ scène des skins
+function skin() { return document.body.dataset.skin; }
+function setSkin(id, save = true) {
+  document.body.dataset.skin = id;
+  localStorage.setItem("skin", id);
+  const meta = document.querySelector('meta[name=theme-color]');
+  meta.content = getComputedStyle(document.body).getPropertyValue("--bg").trim() || "#0d0f16";
+  if (save) api("settings", { method: "PUT", body: { skin: id } }).catch(() => {});
+  renderStage();
+}
+function renderStage() {
+  const c = P.cur || {}, st = c.station || {}, art = c.art;
+  const artStyle = art ? `style="background-image:url('${esc(art)}')"` : `style="${tint(c.title)}"`;
+  const name = esc(c.title || "Onderra");
+  const stage = $("#stage");
+  const sk = skin();
+  if (sk === "bakelite") {
+    stage.innerHTML = `<div class="sc-bakelite"><div class="cab">
+      <div class="dial"><div class="scale"><span>−3 h</span><span>−2 h</span><span>−1 h</span><span>DIRECT</span></div>
+      <div class="ticks"></div><div class="needle" style="left:96%"></div><div class="stname">${name}</div></div>
+      <div class="grille"></div>
+      <div class="knobs"><div class="knob" data-knob="vol"></div><div class="lamp"></div><div class="knob" data-knob="tune"></div></div></div></div>`;
+  } else if (sk === "cassette") {
+    stage.innerHTML = `<div class="sc-cassette"><div class="label"><small>${esc(c.kind === "live" ? "Face A · direct" : "Face B")}</small><span class="lt">${name}</span></div>
+      <div class="window"><div class="reel l"></div><div class="reel r"></div></div></div>`;
+  } else if (sk === "vinyle") {
+    stage.innerHTML = `<div class="sc-vinyle"><div class="disc"><div class="center" ${artStyle}>${art ? "" : initials(c.title)}</div></div><div class="arm"></div></div>`;
+  } else if (sk === "neon") {
+    const bars = Array.from({ length: 22 }, (_, i) => `<i class="bar" style="--h:${25 + Math.round(Math.abs(Math.sin(i * 1.7)) * 70)}%;animation-delay:${-(i * 0.13).toFixed(2)}s"></i>`).join("");
+    stage.innerHTML = `<div class="sc-neon"><div class="ttl">${name}</div><div class="bars">${bars}</div></div>`;
+  } else if (sk === "papier") {
+    const bars = Array.from({ length: 40 }, (_, i) => `<i style="--h:${20 + Math.round(Math.abs(Math.sin(i * 0.9) * Math.cos(i * 0.31)) * 80)}%;animation-delay:${-(i * 0.07).toFixed(2)}s"></i>`).join("");
+    stage.innerHTML = `<div class="sc-papier"><div class="kick">${esc(c.kind === "live" ? "À l'antenne" : c.kind === "rec" ? "Enregistrement" : "Podcast")}</div>
+      <h4 class="pt">${name}</h4><p class="ps"></p><div class="wave">${bars}</div></div>`;
+  } else {
+    stage.innerHTML = `<div class="sc-studio"><i class="ring"></i><i class="ring"></i><i class="ring"></i><div class="art" ${artStyle}>${art ? "" : initials(c.title)}</div></div>`;
+  }
+  updateStage();
+}
+function updateStage() {
+  const sk = skin(), r = P.range(), span = Math.max(1, r.end - r.start);
+  const f = Math.max(0, Math.min(1, ((P.dragging ?? r.pos) - r.start) / span));
+  if (sk === "bakelite") {
+    const n = $(".sc-bakelite .needle"); if (n) n.style.left = 6 + f * 88 + "%";
+    const tune = $('[data-knob="tune"]'); if (tune) tune.style.transform = `rotate(${f * 270 - 135}deg)`;
+    const sc = $(".sc-bakelite .scale");
+    if (sc && P.isLive() && P.mode === "hls") {
+      const marks = [0, 1 / 3, 2 / 3].map((x) => hm(r.start + x * span));
+      sc.innerHTML = marks.map((m) => `<span>${m}</span>`).join("") + "<span>DIRECT</span>";
+    }
+  } else if (sk === "cassette") {
+    const l = $(".sc-cassette .reel.l"), rr = $(".sc-cassette .reel.r");
+    if (l && rr) { l.style.width = (40 - 22 * f) + "%"; rr.style.width = (18 + 22 * f) + "%"; }
+    const lt = $(".sc-cassette .lt"); if (lt) lt.textContent = $(".p-title").textContent;
+  } else if (sk === "papier") {
+    const pt = $(".sc-papier .pt"), ps = $(".sc-papier .ps");
+    if (pt) pt.textContent = $(".p-title").textContent;
+    if (ps) ps.textContent = [$(".p-sub").textContent, $(".p-track").textContent].filter(Boolean).join(" — ");
+  } else if (sk === "neon") {
+    const t = $(".sc-neon .ttl"); if (t) t.textContent = $(".p-title").textContent;
+  }
+}
+
+// ------------------------------------------------------------------ lecteur : ouverture, actions
+function openPlayer() { renderStage(); $("#player").classList.add("open"); $("#player").setAttribute("aria-hidden", "false"); }
+function closePlayer() { $("#player").classList.remove("open"); $("#player").setAttribute("aria-hidden", "true"); }
+
+async function playerAction(act) {
+  const c = P.cur;
+  if (act === "close") return closePlayer();
+  if (act === "skins") return openSettings(true);
+  if (act === "play") return P.toggle();
+  if (act === "back") return P.jump(-30);
+  if (act === "fwd") return P.jump(30);
+  if (act === "live") return P.goLive();
+  if (act === "speed") {
+    const speeds = [1, 1.25, 1.5, 1.75, 2, 0.8];
+    P.speed = speeds[(speeds.indexOf(P.speed) + 1) % speeds.length];
+    audio().playbackRate = P.speed; P.render(); return;
+  }
+  if (act === "sleep") {
+    const steps = [0, 15, 30, 45, 60, 90];
+    const curMin = P.sleepAt ? Math.round((P.sleepAt - now()) / 60) : 0;
+    const next = steps.find((s) => s > curMin) || 0;
+    P.sleepAt = next ? now() + next * 60 : 0;
+    toast(next ? `Arrêt dans ${next} min` : "Minuterie désactivée"); P.render(); return;
+  }
+  if (!c || !P.isLive()) return;
+  const w = P.wall();
+  if (act === "showstart") { const s = P.onAir(w); if (s) P.seekWall(s.start + 2); return; }
+  if (act === "clip") {
+    const start = Math.max(P.buf?.first || w - 1800, w - 1800);
+    const s = P.onAir(w);
+    try {
+      await api("recordings", { method: "POST", body: { station_id: c.id, start, end: w, title: `${s ? s.title : c.title} (extrait ${hm(start)}–${hm(w)})` } });
+      toast("Extrait gardé dans Mes émissions");
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (act === "rec") {
+    const s = P.onAir(now());
+    const end = s && s.end > now() + 60 ? s.end : now() + 3600;
+    try {
+      await api("recordings", { method: "POST", body: { station_id: c.id, start: Math.min(w, now()), end, title: s ? s.title : c.title } });
+      toast(`Enregistrement jusqu'à ${hm(end)}`);
+    } catch (e) { toast(e.message); }
+  }
+}
+
+// ------------------------------------------------------------------ vues
+const views = {};
+let viewTimer = null;
+
+function route() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [name, arg] = h.split("/");
+  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library" }[name] || "listen";
+  $$("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
+  clearInterval(viewTimer);
+  const v = $("#view");
+  v.innerHTML = '<div class="spinner"></div>';
+  const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library }[name] || views.listen;
+  fn(v, arg ? decodeURIComponent(arg) : undefined).catch((e) => { v.innerHTML = `<div class="empty"><b>Oups</b>${esc(e.message)}</div>`; });
+  window.scrollTo(0, 0);
+}
+
+function stationCard(st) {
+  const playing = P.cur && P.cur.id === st.id && !audio().paused;
+  const on = st.on_air;
+  let bar = "";
+  if (on && on.end > on.start) bar = `<div class="bar"><i style="width:${Math.min(100, ((now() - on.start) / (on.end - on.start)) * 100)}%"></i></div>`;
+  const rw = st.buffer && st.buffer.first ? now() - st.buffer.first : 0;
+  const badge = rw > 120 ? `<span class="badge rw">↺ ${human(rw)}</span>` : st.always_buffer ? '<span class="badge">↺ tampon</span>' : "";
+  const line = on ? esc(on.title) : st.now_playing ? "♪ " + esc(st.now_playing.title) : '<span class="muted">En direct</span>';
+  return `<button class="st ${playing ? "playing" : ""}" data-play="${esc(st.id)}">${badge}${logo(st)}
+    <div><div class="name">${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}${esc(st.name)}</div>
+    <div class="show">${line}</div></div>${bar}</button>`;
+}
+
+views.listen = async (v) => {
+  const [stations, guide] = await Promise.all([api("stations"), api("guide").catch(() => ({ stations: [] }))]);
+  S.stations = stations;
+  const h = new Date().getHours();
+  const hello = h < 5 ? "Bonne nuit" : h < 12 ? "Bonjour" : h < 18 ? "Bon après-midi" : "Bonsoir";
+  const date = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  if (!stations.length) {
+    v.innerHTML = `<div class="hello">${hello}</div><p class="hello-sub">${date}</p>
+      <div class="empty"><b>Vos radios, sans pub</b>Cherchez vos stations dans l'annuaire mondial (plus de 50 000 radios), puis ajoutez-les en favori.
+      <div class="row" style="justify-content:center;margin-top:16px"><a class="btn" href="#/explore">Trouver des radios</a></div></div>`;
+    return;
+  }
+  const last = [...stations].sort((a, b) => (b.last_played || 0) - (a.last_played || 0))[0];
+  const heroSt = P.isLive() ? stations.find((s) => s.id === P.cur.id) || last : last;
+  const on = heroSt.on_air;
+  const upcoming = [];
+  for (const g of guide.stations) for (const it of g.items) {
+    if (it.start > now() && it.start < now() + 12 * 3600 && (it.kind === "mine" || it.favorite)) upcoming.push({ ...it, station: g.station });
+  }
+  upcoming.sort((a, b) => a.start - b.start);
+  v.innerHTML = `<div class="hello">${hello}</div><p class="hello-sub">${date}</p>
+    <div class="hero">${logo(heroSt)}<div style="min-width:0">
+      <div class="k">${P.isLive() && P.cur.id === heroSt.id ? "En écoute" : "Reprendre"}</div>
+      <h3>${esc(on ? on.title : heroSt.name)}</h3>
+      <p>${esc(on ? heroSt.name + " · " + hm(on.start) + "–" + hm(on.end) : heroSt.now_playing ? "♪ " + heroSt.now_playing.title : "En direct")}</p>
+      <div class="row"><button class="btn small" data-play="${esc(heroSt.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
+      ${on && heroSt.buffer?.first && heroSt.buffer.first <= on.start ? `<button class="btn ghost small" data-play-at="${esc(heroSt.id)}" data-at="${on.start}">⤺ Depuis le début</button>` : ""}</div>
+    </div></div>
+    <section class="section"><div class="section-head"><h2>Mes radios</h2><a class="link" href="#/explore">+ Ajouter</a></div>
+      <div class="grid">${stations.map(stationCard).join("")}</div></section>
+    ${upcoming.length ? `<section class="section"><div class="section-head"><h2>Bientôt</h2><a class="link" href="#/guide">Grilles</a></div>
+      <div class="list">${upcoming.slice(0, 6).map((u) => `<div class="item">${logo(u.station, "thumb")}<div class="txt"><b>${esc(u.title)}</b>
+      <small>${esc(u.station.name)} · ${hm(u.start)}–${hm(u.end)}${u.record ? " · ⏺ enregistrée" : u.favorite ? " · préchargée" : ""}</small></div>
+      <div class="side">${dayLabel(u.start) === "aujourd'hui" ? "dans " + human(u.start - now()) : dayLabel(u.start)}</div></div>`).join("")}</div></section>` : ""}`;
+  viewTimer = setInterval(async () => {
+    if (location.hash.replace(/^#\/?/, "") !== "") return;
+    try { S.stations = await api("stations"); const g = $(".grid", v); if (g) g.innerHTML = S.stations.map(stationCard).join(""); } catch (_) {}
+  }, 30000);
+};
+
+// ---- grilles
+let guideDay = 0;
+views.guide = async (v) => {
+  const d = new Date(); d.setDate(d.getDate() + guideDay);
+  const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const [g, stations] = await Promise.all([api("guide?day=" + iso), api("stations")]);
+  S.stations = stations;
+  const chips = [-1, 0, 1, 2, 3, 4, 5, 6].map((i) => {
+    const x = new Date(); x.setDate(x.getDate() + i);
+    const label = i === -1 ? "Hier" : i === 0 ? "Aujourd'hui" : i === 1 ? "Demain" : x.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
+    return `<button class="chip ${i === guideDay ? "on" : ""}" data-day="${i}">${label}</button>`;
+  }).join("");
+  const t = now();
+  const blocks = g.stations.map((gs) => {
+    const st = stations.find((s) => s.id === gs.station.id) || gs.station;
+    const first = st.buffer && st.buffer.first;
+    const items = gs.items.map((it) => {
+      const cls = it.end < t ? "past" : it.start <= t ? "now" : "";
+      const replay = it.end < t && first && it.start >= first - 60;
+      const tag = it.kind === "mine" ? (it.record ? '<span class="tag">⏺ auto</span>' : '<span class="tag">★</span>') : "";
+      const nl = cls === "now" ? `<i class="now-line" style="width:${((t - it.start) / (it.end - it.start)) * 100}%"></i>` : "";
+      return `<button class="prog ${cls} ${replay ? "replay" : ""}" data-prog='${esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, show_id: it.show_id || null }))}'>
+        <span class="t">${hm(it.start)}</span><span class="pt"><b>${esc(it.title)}${tag}</b>${it.subtitle ? `<small>${esc(it.subtitle)}</small>` : ""}</span>
+        <span class="muted" style="font-size:12px">${replay ? "↺" : ""}${human(it.end - it.start)}</span>${nl}</button>`;
+    }).join("");
+    const empty = !gs.items.length ? `<div class="empty" style="padding:16px">Pas de grille pour cette radio.
+      <div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost small" data-newshow="${esc(st.id)}">${ICON.plus} Ajouter une émission</button>
+      <button class="btn ghost small" data-stsettings="${esc(st.id)}">Source de grille</button></div></div>` : "";
+    return `<div class="gst"><div class="gst-head">${logo(st, "thumb")}<b>${esc(st.name)}</b>
+      <button class="icon-btn" data-newshow="${esc(st.id)}" aria-label="Ajouter une émission">${ICON.plus}</button>
+      <button class="icon-btn" data-stsettings="${esc(st.id)}" aria-label="Réglages de la station">${ICON.gear}</button></div>
+      ${items ? `<div class="list">${items}</div>` : empty}</div>`;
+  }).join("");
+  v.innerHTML = `<div class="days"><div class="chips">${chips}</div></div>
+    ${blocks || `<div class="empty"><b>Aucune radio</b>Ajoutez des radios en favori pour voir leurs grilles.</div>`}
+    <p class="muted" style="font-size:13px;margin-top:20px">Grilles automatiques : Radio France (clé gratuite dans les réglages) et radios publiant une grille RadioDNS. Pour les autres, ajoutez vos émissions : elles seront préchargées, et enregistrées si vous le souhaitez.</p>`;
+  // faire défiler jusqu'à l'émission en cours
+  const n = $(".prog.now", v); if (n && guideDay === 0) setTimeout(() => n.scrollIntoView({ block: "center" }), 50);
+};
+
+function progSheet(p) {
+  const st = S.stations.find((s) => s.id === p.station) || { name: "" };
+  const t = now();
+  const first = st.buffer && st.buffer.first;
+  const inBuf = first && p.start >= first - 60 && p.start < t;
+  const isNow = p.start <= t && p.end > t;
+  const future = p.start > t;
+  const wd = (new Date(p.start * 1000).getDay() + 6) % 7;
+  sheet(`<h3>${esc(p.title)}</h3><p class="muted" style="margin-top:-6px">${esc(st.name)} · ${dayLabel(p.start)} ${hm(p.start)}–${hm(p.end)}</p>
+    ${p.subtitle ? `<p>${esc(p.subtitle)}</p>` : ""}
+    <div class="list" style="margin:16px 0">
+      ${isNow ? `<button class="item" data-sheet-act="live">${ICON.play}<div class="txt"><b>Écouter en direct</b></div></button>` : ""}
+      ${inBuf ? `<button class="item" data-sheet-act="fromstart">⤺<div class="txt"><b>Écouter depuis le début</b><small>Dans le tampon depuis ${hm(first)}</small></div></button>` : ""}
+      ${future || isNow ? `<button class="item" data-sheet-act="record">${ICON.rec}<div class="txt"><b>${isNow ? "Enregistrer (depuis le tampon)" : "Enregistrer cette diffusion"}</b><small>AAC compact, environ ${Math.round(((p.end - p.start) / 3600) * 29)} Mo</small></div></button>` : ""}
+      ${!future && !isNow && inBuf ? `<button class="item" data-sheet-act="record">${ICON.rec}<div class="txt"><b>Garder cette émission</b><small>Extraite du tampon</small></div></button>` : ""}
+      <button class="item" data-sheet-act="weekly">${ICON.starFill}<div class="txt"><b>Mon émission préférée</b><small>Préchargée chaque ${DAYS[wd].toLowerCase()}. à ${hm(p.start)}, enregistrement possible</small></div></button>
+    </div>`, async (act) => {
+    if (act === "live") { closeSheet(); P.playStation(st, { open: true }); }
+    if (act === "fromstart") { closeSheet(); P.playStation(st, { at: p.start + 2, open: true }); }
+    if (act === "record") {
+      const start = isNow && first ? Math.max(first, p.start) : p.start;
+      try { await api("recordings", { method: "POST", body: { station_id: st.id, start, end: p.end, title: p.title } }); toast(future ? "Enregistrement programmé" : isNow ? "Enregistrement en cours" : "Émission gardée"); closeSheet(); }
+      catch (e) { toast(e.message); }
+    }
+    if (act === "weekly") showForm({ station_id: st.id, title: p.title, days: String(wd), start: hm(p.start), duration: Math.round((p.end - p.start) / 60), favorite: 1, record: 0, keep: 10 });
+  });
+}
+
+function showForm(sh) {
+  const stations = S.stations;
+  const days = new Set((sh.days || "").split(""));
+  sheet(`<h3>${sh.id ? "Modifier l'émission" : "Mon émission"}</h3>
+    <div class="field"><label>Titre</label><input name="title" value="${esc(sh.title || "")}" placeholder="Ex. Le jeu des 1000 €"></div>
+    <div class="field"><label>Radio</label><select name="station_id">${stations.map((s) => `<option value="${esc(s.id)}" ${s.id === sh.station_id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
+    <div class="field"><label>Jours</label><div class="daypick">${DAYS.map((d, i) => `<button type="button" data-d="${i}" class="${days.has(String(i)) ? "on" : ""}">${d}</button>`).join("")}</div>
+      <div class="row" style="margin-top:8px"><button type="button" class="chip" data-preset="01234">Semaine</button><button type="button" class="chip" data-preset="56">Week-end</button><button type="button" class="chip" data-preset="0123456">Tous les jours</button></div></div>
+    <div class="row"><div class="field" style="flex:1"><label>Début</label><input name="start" type="time" value="${esc(sh.start || "07:00")}"></div>
+      <div class="field" style="flex:1"><label>Durée (min)</label><input name="duration" type="number" min="1" max="1440" value="${esc(sh.duration || 60)}"></div></div>
+    <label class="switch"><span><b>Précharger</b><br><small class="muted">Le tampon démarre ${S.settings.preroll_minutes || 5} min avant : l'émission est prête, avec retour en arrière.</small></span><input type="checkbox" name="favorite" ${sh.favorite ? "checked" : ""}></label>
+    <label class="switch"><span><b>Enregistrer automatiquement</b><br><small class="muted">Chaque diffusion arrive dans Mes émissions et dans votre podcast privé.</small></span><input type="checkbox" name="record" ${sh.record ? "checked" : ""}></label>
+    <div class="field"><label>Épisodes gardés</label><input name="keep" type="number" min="1" max="200" value="${esc(sh.keep || 10)}"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:8px">${sh.id ? `<button class="btn ghost" data-sheet-act="delete">Supprimer</button>` : ""}<button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
+  async (act, card) => {
+    if (act === "delete") { await api("shows/" + sh.id, { method: "DELETE" }); closeSheet(); toast("Émission supprimée"); route(); return; }
+    if (act !== "save") return;
+    const f = (n) => card.querySelector(`[name=${n}]`);
+    const body = { title: f("title").value.trim(), station_id: f("station_id").value, start: f("start").value, duration: +f("duration").value,
+      days: $$(".daypick .on", card).map((b) => b.dataset.d).join(""), favorite: f("favorite").checked, record: f("record").checked, keep: +f("keep").value };
+    try {
+      await api(sh.id ? "shows/" + sh.id : "shows", { method: sh.id ? "PATCH" : "POST", body });
+      closeSheet(); toast(body.record ? "Émission ajoutée, enregistrement automatique" : "Émission ajoutée"); route();
+    } catch (e) { toast(e.message); }
+  }, (card) => {
+    card.addEventListener("click", (e) => {
+      const d = e.target.closest("[data-d]"); if (d) d.classList.toggle("on");
+      const p = e.target.closest("[data-preset]");
+      if (p) $$(".daypick button", card).forEach((b) => b.classList.toggle("on", p.dataset.preset.includes(b.dataset.d)));
+    });
+  });
+}
+
+function stationSettings(id) {
+  const st = S.stations.find((s) => s.id === id); if (!st) return;
+  const rf = ["FRANCEINTER", "FRANCEINFO", "FRANCECULTURE", "FRANCEMUSIQUE", "FIP", "MOUV"];
+  sheet(`<h3>${esc(st.name)}</h3>
+    <label class="switch"><span><b>Tampon permanent</b><br><small class="muted">Toujours reçue par le serveur : retour en arrière de ${S.settings.buffer_hours} h dès l'ouverture. Consomme ~${Math.round((S.settings.buffer_kbps || 96) * 0.45)} Mo/h de disque, effacés au fil de l'eau.</small></span><input type="checkbox" name="always" ${st.always_buffer ? "checked" : ""}></label>
+    <div class="field"><label>Source de la grille</label><select name="prov">
+      <option value="">Aucune (mes émissions seulement)</option>
+      <option value="radiofrance" ${st.guide_provider === "radiofrance" ? "selected" : ""}>Radio France</option>
+      <option value="spi" ${st.guide_provider === "spi" ? "selected" : ""}>RadioDNS (fichier SPI)</option></select></div>
+    <div class="field rf ${st.guide_provider === "radiofrance" ? "" : "hidden"}"><label>Station Radio France</label><select name="rf">${rf.map((c) => `<option ${st.guide_ref === c ? "selected" : ""}>${c}</option>`).join("")}</select>
+      <div class="hint">${S.settings.radiofrance_token ? "Clé Radio France enregistrée." : "Ajoutez d'abord la clé gratuite Radio France dans les réglages."}</div></div>
+    <div class="field spi ${st.guide_provider === "spi" ? "" : "hidden"}"><label>Adresse du fichier SPI</label><input name="spi" value="${esc(st.guide_provider === "spi" ? st.guide_ref : "")}" placeholder="https://…/{date}_PI.xml"><div class="hint">{date} est remplacé par AAAAMMJJ.</div></div>
+    <div class="field"><label>Adresse du flux</label><input name="url" value="${esc(st.url)}"></div>
+    <div class="row" style="justify-content:space-between;margin-top:8px"><button class="btn ghost" data-sheet-act="remove">Retirer des favoris</button><button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
+  async (act, card) => {
+    if (act === "remove") { await api("stations/" + encodeURIComponent(id), { method: "DELETE" }); closeSheet(); toast("Retirée de vos radios"); route(); return; }
+    if (act !== "save") return;
+    const prov = card.querySelector("[name=prov]").value;
+    const body = { always_buffer: card.querySelector("[name=always]").checked ? 1 : 0, url: card.querySelector("[name=url]").value.trim(),
+      guide_provider: prov || null, guide_ref: prov === "radiofrance" ? card.querySelector("[name=rf]").value : prov === "spi" ? card.querySelector("[name=spi]").value.trim() : null };
+    try { await api("stations/" + encodeURIComponent(id), { method: "PATCH", body }); closeSheet(); toast("Station mise à jour"); route(); }
+    catch (e) { toast(e.message); }
+  }, (card) => {
+    card.querySelector("[name=prov]").addEventListener("change", (e) => {
+      card.querySelector(".rf").classList.toggle("hidden", e.target.value !== "radiofrance");
+      card.querySelector(".spi").classList.toggle("hidden", e.target.value !== "spi");
+    });
+  });
+}
+
+// ---- explorer
+const COUNTRIES = [["FR", "France"], ["BE", "Belgique"], ["CH", "Suisse"], ["CA", "Canada"], ["GB", "Royaume-Uni"], ["US", "États-Unis"], ["", "Monde"]];
+const TAGS = [["", "Populaires"], ["news", "Info"], ["talk", "Parlé"], ["jazz", "Jazz"], ["classical", "Classique"], ["rock", "Rock"], ["pop", "Pop"], ["electronic", "Électro"], ["chill", "Chill"], ["hip hop", "Rap"], ["sport", "Sport"], ["culture", "Culture"]];
+const EX = { q: "", country: "FR", tag: "", results: [] };
+views.explore = async (v) => {
+  v.innerHTML = `<div class="search"><input type="search" placeholder="Nom d'une radio…" value="${esc(EX.q)}" enterkeyhint="search"></div>
+    <div class="chips">${COUNTRIES.map(([c, n]) => `<button class="chip ${EX.country === c ? "on" : ""}" data-country="${c}">${n}</button>`).join("")}</div>
+    <div class="chips">${TAGS.map(([t, n]) => `<button class="chip ${EX.tag === t ? "on" : ""}" data-tag="${t}">${n}</button>`).join("")}</div>
+    <div id="ex-results"><div class="spinner"></div></div>
+    <p class="muted" style="font-size:13px;margin-top:16px">Annuaire libre <a href="https://www.radio-browser.info" target="_blank" rel="noopener" style="color:var(--accent)">radio-browser</a>.
+      Une radio manque ? <button class="link" data-addcustom style="color:var(--accent)">Ajouter un flux à la main</button></p>`;
+  const input = $("input", v);
+  let t; input.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { EX.q = input.value.trim(); searchDir(); }, 400); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { EX.q = input.value.trim(); searchDir(); input.blur(); } });
+  await searchDir();
+};
+async function searchDir() {
+  const box = $("#ex-results"); if (!box) return;
+  box.innerHTML = '<div class="spinner"></div>';
+  try {
+    EX.results = await api(`directory?q=${encodeURIComponent(EX.q)}&country=${EX.country}&tag=${encodeURIComponent(EX.tag)}`);
+  } catch (e) { box.innerHTML = `<div class="empty"><b>Annuaire injoignable</b>${esc(e.message)}</div>`; return; }
+  if (!EX.results.length) { box.innerHTML = '<div class="empty">Aucune radio trouvée.</div>'; return; }
+  box.innerHTML = `<div class="list">${EX.results.map((r, i) => `<div class="item">${logo(r, "thumb")}
+    <div class="txt"><b>${esc(r.name)}</b><small>${esc([r.country, r.codec && r.codec + (r.bitrate ? " " + r.bitrate + " k" : ""), (r.tags || "").split(",").slice(0, 3).join(", ")].filter(Boolean).join(" · "))}</small></div>
+    <div class="acts"><button data-explay="${i}" aria-label="Écouter">${ICON.play}</button>
+    <button data-exfav="${i}" class="${r.favorite ? "on" : ""}" aria-label="Favori">${r.favorite ? ICON.starFill : ICON.star}</button></div></div>`).join("")}</div>`;
+}
+async function ensureStation(r, favorite) {
+  const st = await api("stations", { method: "POST", body: { ...r, favorite } });
+  const i = S.stations.findIndex((s) => s.id === st.id);
+  if (i >= 0) S.stations[i] = st; else S.stations.push(st);
+  return st;
+}
+function customStationForm() {
+  sheet(`<h3>Ajouter un flux</h3>
+    <div class="field"><label>Nom</label><input name="name" placeholder="Ma radio"></div>
+    <div class="field"><label>Adresse du flux (MP3, AAC, HLS, .m3u…)</label><input name="url" placeholder="https://…" inputmode="url"></div>
+    <div class="field"><label>Logo (facultatif)</label><input name="favicon" placeholder="https://…/logo.png" inputmode="url"></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" data-sheet-act="save">Ajouter</button></div>`, async (act, card) => {
+    if (act !== "save") return;
+    const g = (n) => card.querySelector(`[name=${n}]`).value.trim();
+    try { await ensureStation({ name: g("name"), url: g("url"), favicon: g("favicon") }, true); closeSheet(); toast("Radio ajoutée"); location.hash = "#/"; }
+    catch (e) { toast(e.message); }
+  });
+}
+
+// ---- podcasts
+views.podcasts = async (v) => {
+  const [pods, latest] = await Promise.all([api("podcasts"), api("episodes/latest?limit=20")]);
+  v.innerHTML = `<div class="search"><input type="search" placeholder="Chercher un podcast, ou coller l'adresse d'un flux RSS" enterkeyhint="search"></div>
+    <div id="pod-results"></div>
+    ${pods.length ? `<section class="section"><div class="section-head"><h2>Mes abonnements</h2></div>
+      <div class="grid">${pods.map((p) => `<a class="st" href="#/podcast/${p.id}">${p.image ? `<div class="logo" style="background-image:url('${esc(p.image)}');width:100%;height:auto;aspect-ratio:1;border-radius:14px"></div>` : logo({ name: p.title })}
+        <div><div class="name">${esc(p.title || p.feed_url)}</div><div class="show">${esc(p.author || "")}</div></div></a>`).join("")}</div></section>` : ""}
+    ${latest.length ? `<section class="section"><div class="section-head"><h2>Nouveaux épisodes</h2></div><div class="list">${latest.map(episodeRow).join("")}</div></section>`
+      : `<div class="empty"><b>Vos podcasts</b>Cherchez un podcast ci-dessus pour vous abonner. Les épisodes s'écoutent ici, avec reprise là où vous vous êtes arrêté.</div>`}`;
+  bindPodcastSearch(v);
+};
+function episodeRow(e) {
+  const pr = e.progress;
+  const pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
+  const img = e.image || e.podcast_image;
+  return `<button class="item" data-episode='${esc(JSON.stringify({ url: e.audio_url, title: e.title, sub: e.podcast_title || "", art: img, key: `ep:${e.podcast_id}:${e.guid}`, position: pr ? pr.position : 0, duration: e.duration || (pr && pr.duration) }))}'>
+    ${img ? `<div class="thumb" style="background-image:url('${esc(img)}')"></div>` : `<div class="thumb">${ICON.play}</div>`}
+    <div class="txt"><b>${pr && pr.done ? "✓ " : ""}${esc(e.title)}</b><small>${esc([e.podcast_title, e.published && new Date(e.published * 1000).toLocaleDateString("fr-FR", { day: "numeric", month: "short" }), e.duration && human(e.duration)].filter(Boolean).join(" · "))}</small>
+    ${pct && !pr.done ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</div></button>`;
+}
+function bindPodcastSearch(v) {
+  const input = $("input", v), box = $("#pod-results", v);
+  const go = async () => {
+    const q = input.value.trim(); if (!q) { box.innerHTML = ""; return; }
+    if (/^https?:\/\//.test(q)) { box.innerHTML = '<div class="spinner"></div>'; try { const p = await api("podcasts", { method: "POST", body: { feed_url: q } }); location.hash = "#/podcast/" + p.id; } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; } return; }
+    box.innerHTML = '<div class="spinner"></div>';
+    try {
+      const res = await api("podcasts/search?q=" + encodeURIComponent(q));
+      box.innerHTML = res.length ? `<div class="list" style="margin-bottom:24px">${res.map((r, i) => `<div class="item"><div class="thumb" style="background-image:url('${esc(r.image)}')"></div>
+        <div class="txt"><b>${esc(r.title)}</b><small>${esc(r.author || "")}</small></div><div class="acts"><button data-podadd="${i}" aria-label="S'abonner">${ICON.plus}</button></div></div>`).join("")}</div>` : '<div class="empty">Aucun résultat.</div>';
+      box.onclick = async (e) => {
+        const b = e.target.closest("[data-podadd]"); if (!b) return;
+        b.innerHTML = '<div class="spinner" style="margin:0;width:16px;height:16px"></div>';
+        try { const p = await api("podcasts", { method: "POST", body: res[+b.dataset.podadd] }); location.hash = "#/podcast/" + p.id; } catch (err) { toast(err.message); b.innerHTML = ICON.plus; }
+      };
+    } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  };
+  let t; input.addEventListener("input", () => { clearTimeout(t); t = setTimeout(go, 500); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(t); go(); input.blur(); } });
+}
+views.podcast = async (v, id) => {
+  const [pods, eps] = await Promise.all([api("podcasts"), api(`podcasts/${id}/episodes`)]);
+  const p = pods.find((x) => String(x.id) === String(id)); if (!p) { location.hash = "#/podcasts"; return; }
+  eps.forEach((e) => { e.podcast_title = p.title; e.podcast_image = p.image; });
+  v.innerHTML = `<div class="hero">${p.image ? `<div class="logo" style="background-image:url('${esc(p.image)}')"></div>` : logo({ name: p.title })}
+    <div style="min-width:0"><div class="k">Podcast</div><h3>${esc(p.title)}</h3><p>${esc(p.author || "")}</p>
+    <div class="row"><button class="btn ghost small" data-podrefresh="${p.id}">Actualiser</button><button class="btn ghost small" data-poddel="${p.id}">Se désabonner</button></div></div></div>
+    ${p.description ? `<p class="muted" style="margin:-8px 2px 20px;font-size:14px">${esc(p.description)}</p>` : ""}
+    <div class="list">${eps.map(episodeRow).join("") || '<div class="empty">Aucun épisode.</div>'}</div>`;
+};
+
+// ---- mes émissions (enregistrements + émissions préférées)
+let libTab = "done";
+views.library = async (v) => {
+  const [recs, shows, stations, storage] = await Promise.all([api("recordings"), api("shows"), api("stations?all=true"), api("storage").catch(() => null)]);
+  S.stations = stations.filter((s) => s.favorite);
+  const done = recs.filter((r) => r.status === "done" || r.status === "failed");
+  const upcoming = recs.filter((r) => ["scheduled", "recording", "exporting"].includes(r.status)).sort((a, b) => a.start - b.start);
+  const feed = `${location.origin}${location.pathname.replace(/\/$/, "")}/feed/${S.feedToken}/recordings.xml`.replace(/([^:])\/\//g, "$1/");
+  const tabs = [["done", `Enregistrées (${done.length})`], ["upcoming", `Programmées (${upcoming.length})`], ["shows", `Préférées (${shows.length})`]];
+  let body = "";
+  if (libTab === "done") {
+    body = done.length ? `<div class="list">${done.map((r) => {
+      const pr = r.progress, pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
+      return `<div class="item"><button class="txt" style="text-align:left" ${r.status === "done" ? `data-recplay='${esc(JSON.stringify({ url: `api/recordings/${r.id}/audio`, title: r.title, sub: `${r.station_name || ""} · ${dayLabel(r.start)} ${hm(r.start)}`, art: r.favicon, key: `rec:${r.id}`, position: pr ? pr.position : 0, duration: r.end - r.start }))}'` : ""}>
+        <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start)}${r.size ? " · " + bytes(r.size) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
+        ${pct && !(pr && pr.done) ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</button>
+        <div class="acts">${r.status === "done" ? `<a href="api/recordings/${r.id}/audio" download aria-label="Télécharger" style="width:36px;height:36px;display:grid;place-items:center;color:var(--muted)">${ICON.dl}</a>` : ""}
+        <button data-recdel="${r.id}" aria-label="Supprimer">${ICON.trash}</button></div></div>`;
+    }).join("")}</div>` : `<div class="empty"><b>Rien d'enregistré pour l'instant</b>Dans les grilles, touchez une émission pour l'enregistrer, ou dans le lecteur, gardez les 30 dernières minutes.</div>`;
+  } else if (libTab === "upcoming") {
+    body = upcoming.length ? `<div class="list">${upcoming.map((r) => `<div class="item"><div class="thumb">${r.status === "recording" ? '<span style="color:var(--live)">●</span>' : ICON.rec}</div>
+      <div class="txt"><b>${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)}–${hm(r.end)}${r.status === "recording" ? " · en cours" : r.status === "exporting" ? " · finalisation" : ""}</small></div>
+      <div class="acts"><button data-recdel="${r.id}" aria-label="Annuler">${ICON.trash}</button></div></div>`).join("")}</div>` : `<div class="empty">Aucun enregistrement programmé.</div>`;
+  } else {
+    body = `${shows.length ? `<div class="list">${shows.map((s) => `<div class="item"><div class="txt"><b>${esc(s.title)}</b>
+      <small>${esc(s.station_name)} · ${s.days.split("").map((d) => DAYS[+d]).join(" ")} · ${s.start} · ${human(s.duration * 60)}</small></div>
+      <div class="acts"><button data-showtoggle="${s.id}" data-field="favorite" class="${s.favorite ? "on" : ""}" aria-label="Préchargement">${s.favorite ? ICON.starFill : ICON.star}</button>
+      <button data-showtoggle="${s.id}" data-field="record" class="${s.record ? "on" : ""}" aria-label="Enregistrement automatique">${ICON.rec}</button>
+      <button data-showedit='${esc(JSON.stringify(s))}' aria-label="Modifier">${ICON.edit}</button></div></div>`).join("")}</div>` : `<div class="empty">Vos émissions préférées sont préchargées et peuvent s'enregistrer seules chaque semaine.</div>`}
+      <div class="row" style="margin-top:14px"><button class="btn ghost" data-newshow="">${ICON.plus} Ajouter une émission</button></div>`;
+  }
+  v.innerHTML = `<div class="section-head"><h2>Mes émissions</h2></div>
+    <div class="chips">${tabs.map(([k, n]) => `<button class="chip ${libTab === k ? "on" : ""}" data-libtab="${k}">${n}</button>`).join("")}</div>
+    ${body}
+    <section class="section" style="margin-top:28px"><div class="section-head"><h2>Dans votre app de podcasts</h2></div>
+      <p class="muted" style="margin:0 2px 12px;font-size:14px">Vos enregistrements forment un podcast privé : abonnez-vous une fois dans Apple Podcasts, ils se téléchargent tout seuls sur le Wi-Fi de la maison.</p>
+      <div class="code">${esc(feed)}</div>
+      <div class="row" style="margin-top:10px"><a class="btn small" href="${esc(feed.replace(/^https?:/, "podcast:"))}">Ouvrir dans Podcasts</a><button class="btn ghost small" data-copy="${esc(feed)}">Copier le lien</button></div></section>
+    ${storage ? `<p class="muted" style="font-size:13px">Espace utilisé : enregistrements ${bytes(storage.recordings)}, tampon ${bytes(storage.buffer)}, libre ${bytes(storage.free)}.</p>` : ""}`;
+};
+
+// ---- réglages
+async function openSettings(skinsOnly = false) {
+  const st = await api("state"); S.settings = st.settings; S.feedToken = st.feed_token;
+  const s = S.settings;
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  const skins = `<div class="skins">${SKINS.map((k) => `<button class="skin ${skin() === k.id ? "on" : ""}" data-skin="${k.id}"><div class="sw" style="background:${k.sw}"></div>${k.name}</button>`).join("")}</div>`;
+  if (skinsOnly) {
+    sheet(`<h3>Skin du lecteur</h3>${skins}`, null, (card) => card.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-skin]"); if (!b) return; setSkin(b.dataset.skin); $$(".skin", card).forEach((x) => x.classList.toggle("on", x === b));
+    }));
+    return;
+  }
+  const opt = (vals, cur, fmt = (x) => x) => vals.map((x) => `<option value="${x}" ${+cur === x ? "selected" : ""}>${fmt(x)}</option>`).join("");
+  sheet(`<h3>Réglages</h3>
+    <div class="field"><label>Skin</label>${skins}</div>
+    ${standalone ? "" : `<div class="field"><label>Installer l'app</label>${S.installEvt ? `<button class="btn" data-sheet-act="install">Installer Onderra</button>` :
+      `<div class="hint" style="font-size:14px">${isIOS ? "Dans Safari : bouton Partager, puis « Sur l'écran d'accueil »." : "Menu du navigateur, puis « Installer l'application » ou « Ajouter à l'écran d'accueil »."}</div>`}</div>`}
+    <div class="row"><div class="field" style="flex:1"><label>Tampon des favoris</label><select name="buffer_hours">${opt([1, 2, 3, 4, 6, 8, 12, 24], s.buffer_hours, (x) => x + " h")}</select></div>
+      <div class="field" style="flex:1"><label>Autres stations</label><select name="demand_minutes">${opt([15, 30, 60, 120], s.demand_minutes, (x) => human(x * 60))}</select></div></div>
+    <div class="row"><div class="field" style="flex:1"><label>Qualité du tampon</label><select name="buffer_kbps">${opt([64, 96, 128, 160], s.buffer_kbps, (x) => x + " kbit/s")}</select></div>
+      <div class="field" style="flex:1"><label>Qualité des enregistrements</label><select name="record_kbps">${opt([48, 64, 96, 128], s.record_kbps, (x) => `${x} kbit/s (${Math.round(x * 0.45)} Mo/h)`)}</select></div></div>
+    <div class="row"><div class="field" style="flex:1"><label>Préchargement</label><select name="preroll_minutes">${opt([2, 5, 10, 15, 30], s.preroll_minutes, (x) => x + " min avant")}</select></div>
+      <div class="field" style="flex:1"><label>Garder le tampon après écoute</label><select name="linger_minutes">${opt([5, 20, 60, 180], s.linger_minutes, (x) => human(x * 60))}</select></div></div>
+    <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
+      <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
+    <div class="field"><label>Adresse de l'app pour le podcast privé (facultatif)</label><input name="base_url" value="${esc(s.base_url || "")}" placeholder="${esc(location.origin)}" inputmode="url"></div>
+    <div class="row" style="justify-content:space-between;margin-top:6px"><span class="muted" style="font-size:13px">Onderra ${esc(st.version)}</span><button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
+  async (act, card) => {
+    if (act === "install" && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; closeSheet(); return; }
+    if (act !== "save") return;
+    const body = {};
+    ["buffer_hours", "demand_minutes", "buffer_kbps", "record_kbps", "preroll_minutes", "linger_minutes"].forEach((k) => body[k] = +card.querySelector(`[name=${k}]`).value);
+    body.base_url = card.querySelector("[name=base_url]").value.trim();
+    const tok = card.querySelector("[name=radiofrance_token]").value.trim(); if (tok) body.radiofrance_token = tok;
+    try { S.settings = await api("settings", { method: "PUT", body }); closeSheet(); toast("Réglages enregistrés"); if (tok) api("guide/refresh", { method: "POST" }).then(() => route()).catch(() => {}); }
+    catch (e) { toast(e.message); }
+  }, (card) => card.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-skin]"); if (!b) return; setSkin(b.dataset.skin); $$(".skin", card).forEach((x) => x.classList.toggle("on", x === b));
+  }));
+}
+
+// ------------------------------------------------------------------ feuille générique
+let sheetHandler = null;
+function sheet(html, onAct, onMount) {
+  const el = $("#sheet"), card = $(".sheet-card", el);
+  card.innerHTML = html; sheetHandler = onAct;
+  el.classList.add("open"); el.setAttribute("aria-hidden", "false");
+  if (onMount) onMount(card);
+}
+function closeSheet() { const el = $("#sheet"); el.classList.remove("open"); el.setAttribute("aria-hidden", "true"); sheetHandler = null; }
+
+// ------------------------------------------------------------------ événements
+function bind() {
+  window.addEventListener("hashchange", route);
+  $("#btn-settings").addEventListener("click", () => openSettings());
+  $("#mini").addEventListener("click", (e) => { if (e.target.closest(".mini-play")) { e.stopPropagation(); P.toggle(); return; } openPlayer(); });
+  $("#player").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b) playerAction(b.dataset.act); });
+  $("#sheet").addEventListener("click", (e) => {
+    if (e.target.id === "sheet") return closeSheet();
+    const b = e.target.closest("[data-sheet-act]"); if (b && sheetHandler) sheetHandler(b.dataset.sheetAct, $(".sheet-card"));
+  });
+  // glisser vers le bas pour fermer le lecteur
+  let y0 = null;
+  $("#player").addEventListener("touchstart", (e) => { y0 = e.target.closest(".timeline") ? null : e.touches[0].clientY; }, { passive: true });
+  $("#player").addEventListener("touchend", (e) => { if (y0 != null && e.changedTouches[0].clientY - y0 > 120 && $("#player").scrollTop <= 0) closePlayer(); y0 = null; });
+
+  $("#view").addEventListener("click", async (e) => {
+    const t = e.target;
+    let b;
+    if ((b = t.closest("[data-play]"))) { const st = S.stations.find((s) => s.id === b.dataset.play); if (st) { if (P.cur?.id === st.id) { P.toggle(); openPlayer(); } else P.playStation(st, { open: true }); } return; }
+    if ((b = t.closest("[data-play-at]"))) { const st = S.stations.find((s) => s.id === b.dataset.playAt); if (st) P.playStation(st, { at: +b.dataset.at + 2, open: true }); return; }
+    if ((b = t.closest("[data-day]"))) { guideDay = +b.dataset.day; route(); return; }
+    if ((b = t.closest("[data-prog]"))) { progSheet(JSON.parse(b.dataset.prog)); return; }
+    if ((b = t.closest("[data-newshow]"))) { showForm({ station_id: b.dataset.newshow || (S.stations[0] && S.stations[0].id), days: "01234", start: "08:00", duration: 60, favorite: 1, keep: 10 }); return; }
+    if ((b = t.closest("[data-stsettings]"))) { stationSettings(b.dataset.stsettings); return; }
+    if ((b = t.closest("[data-country]"))) { EX.country = b.dataset.country; $$("[data-country]").forEach((x) => x.classList.toggle("on", x === b)); searchDir(); return; }
+    if ((b = t.closest("[data-tag]"))) { EX.tag = b.dataset.tag; $$("[data-tag]").forEach((x) => x.classList.toggle("on", x === b)); searchDir(); return; }
+    if ((b = t.closest("[data-addcustom]"))) { customStationForm(); return; }
+    if ((b = t.closest("[data-explay]"))) { const r = EX.results[+b.dataset.explay]; try { const st = await ensureStation(r, r.favorite); P.playStation(st, { open: true }); } catch (err) { toast(err.message); } return; }
+    if ((b = t.closest("[data-exfav]"))) {
+      const r = EX.results[+b.dataset.exfav];
+      try {
+        if (r.favorite) { await api("stations/" + encodeURIComponent(r.id), { method: "DELETE" }); r.favorite = false; toast("Retirée de vos radios"); }
+        else { await ensureStation(r, true); r.favorite = true; toast(`${r.name} ajoutée à vos radios`); }
+        b.classList.toggle("on", r.favorite); b.innerHTML = r.favorite ? ICON.starFill : ICON.star;
+      } catch (err) { toast(err.message); }
+      return;
+    }
+    if ((b = t.closest("[data-episode]"))) { const it = JSON.parse(b.dataset.episode); P.playFile({ kind: "episode", ...it }); openPlayer(); return; }
+    if ((b = t.closest("[data-recplay]"))) { const it = JSON.parse(b.dataset.recplay); P.playFile({ kind: "rec", ...it }); openPlayer(); return; }
+    if ((b = t.closest("[data-recdel]"))) { if (confirmDelete(b)) { await api("recordings/" + b.dataset.recdel, { method: "DELETE" }); route(); } return; }
+    if ((b = t.closest("[data-libtab]"))) { libTab = b.dataset.libtab; route(); return; }
+    if ((b = t.closest("[data-showtoggle]"))) { const on = !b.classList.contains("on"); await api("shows/" + b.dataset.showtoggle, { method: "PATCH", body: { [b.dataset.field]: on ? 1 : 0 } }); route(); return; }
+    if ((b = t.closest("[data-showedit]"))) { showForm(JSON.parse(b.dataset.showedit)); return; }
+    if ((b = t.closest("[data-copy]"))) { try { await navigator.clipboard.writeText(b.dataset.copy); toast("Lien copié"); } catch (_) { toast("Copie impossible"); } return; }
+    if ((b = t.closest("[data-podrefresh]"))) { await api(`podcasts/${b.dataset.podrefresh}/refresh`, { method: "POST" }); route(); return; }
+    if ((b = t.closest("[data-poddel]"))) { if (confirmDelete(b)) { await api("podcasts/" + b.dataset.poddel, { method: "DELETE" }); location.hash = "#/podcasts"; } return; }
+  });
+
+  // audio
+  const a = audio();
+  ["play", "pause", "playing"].forEach((ev) => a.addEventListener(ev, () => { if (ev !== "pause") P.setLoading(false); P.render(); }));
+  a.addEventListener("waiting", () => P.setLoading(true));
+  a.addEventListener("canplay", () => P.setLoading(false));
+  a.addEventListener("ended", () => { P.saveProgress(true); P.render(); });
+  a.addEventListener("error", () => {
+    if (!P.cur) return;
+    P.setLoading(false);
+    if (P.isLive()) {
+      const id = P.cur.id;
+      if (P.mode === "direct") { toast("Flux direct illisible, passage par le tampon…"); P.waitBuffer(20).then((ok) => { if (ok && P.cur?.id === id) P.loadHls(); }); }
+      else setTimeout(() => P.cur?.id === id && P.loadHls(P.liveOffset() > 30 ? P.wall() : null), 2500);
+    } else toast("Lecture impossible");
+  });
+  a.addEventListener("timeupdate", () => { P.saveProgress(); });
+
+  if ("mediaSession" in navigator) {
+    const ms = navigator.mediaSession;
+    ms.setActionHandler("play", () => P.toggle());
+    ms.setActionHandler("pause", () => P.toggle());
+    ms.setActionHandler("seekbackward", () => P.jump(-30));
+    ms.setActionHandler("seekforward", () => P.jump(30));
+    const zap = (d) => {
+      if (!P.isLive() || !S.stations.length) return;
+      const i = S.stations.findIndex((s) => s.id === P.cur.id);
+      P.playStation(S.stations[(i + d + S.stations.length) % S.stations.length]);
+    };
+    try { ms.setActionHandler("previoustrack", () => zap(-1)); ms.setActionHandler("nexttrack", () => zap(1)); } catch (_) {}
+  }
+  bindTimeline();
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); S.installEvt = e; });
+  document.addEventListener("keydown", (e) => {
+    if (e.target.closest("input,select,textarea")) return;
+    if (e.code === "Space") { e.preventDefault(); P.toggle(); }
+    if (e.key === "ArrowLeft") P.jump(-30);
+    if (e.key === "ArrowRight") P.jump(30);
+    if (e.key === "Escape") { closeSheet(); closePlayer(); }
+  });
+}
+function confirmDelete(b) {
+  if (b.dataset.armed) return true;
+  b.dataset.armed = "1"; b.style.color = "var(--live)"; toast("Touchez encore pour confirmer");
+  setTimeout(() => { delete b.dataset.armed; b.style.color = ""; }, 3000);
+  return false;
+}
+
+// ------------------------------------------------------------------ boucle
+function tick() {
+  const d = new Date();
+  $("#clock").textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (P.cur) {
+    P.render();
+    if (P.isLive() && now() - P.bufAt > 10) {
+      P.bufAt = now();
+      api(`stations/${encodeURIComponent(P.cur.id)}/buffer`).then((b) => {
+        const wasReady = P.buf && P.buf.live; P.buf = b;
+        if (!wasReady && b.live && P.mode === "direct") toast("↺ Retour en arrière disponible");
+      }).catch(() => {});
+      if (audio().paused) api(`stations/${encodeURIComponent(P.cur.id)}/tune`, { method: "POST" }).catch(() => {});
+    }
+    if (P.isLive() && now() % 60 < 1) P.loadHistory();
+    if (P.sleepAt && now() >= P.sleepAt) { P.sleepAt = 0; audio().pause(); toast("Bonne nuit"); }
+  }
+}
+
+async function init() {
+  setSkin(localStorage.getItem("skin") || "studio", false);
+  bind();
+  try {
+    const st = await api("state"); S.settings = st.settings; S.feedToken = st.feed_token;
+    if (!localStorage.getItem("skin") && st.settings.skin) setSkin(st.settings.skin, false);
+  } catch (_) {}
+  route();
+  setInterval(tick, 1000); tick();
+  renderStage();
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+}
+document.addEventListener("DOMContentLoaded", init);

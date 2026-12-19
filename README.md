@@ -1,0 +1,46 @@
+# Onderra
+
+La radio sans pub, avec retour en arrière, enregistrements et podcasts. Onderra est une web app installable (iPhone, Android, ordinateur) servie par un petit serveur à la maison (NAS, mini-PC, Raspberry Pi).
+
+## Ce que fait Onderra
+
+- **Toutes les radios** : annuaire libre [radio-browser](https://www.radio-browser.info) (plus de 50 000 stations) et flux ajoutés à la main.
+- **Retour en arrière dans le direct** : le serveur reçoit la station et la découpe en segments AAC de 6 s (HLS). On peut revenir en arrière, reprendre une émission depuis son début et revenir au direct. Les favoris peuvent avoir un tampon permanent (3 h par défaut).
+- **Préchargement** : pour vos émissions préférées, le tampon démarre quelques minutes avant. L'émission est donc prête quand vous ouvrez l'app.
+- **Enregistrements** : programmés, chaque semaine, ou extraits du tampon (« garder les 30 dernières minutes »). Ils sont exportés en AAC .m4a, environ 29 Mo par heure à 64 kbit/s.
+- **Podcast privé** : vos enregistrements forment un flux RSS à ajouter dans Apple Podcasts ou dans toute autre app de podcasts.
+- **Podcasts** : recherche, abonnements et reprise de lecture.
+- **Grilles des programmes** : API Radio France (clé gratuite), fichiers RadioDNS SPI, et votre grille perso.
+- **En ce moment** : émission en cours et titre diffusé (métadonnées ICY).
+- **6 skins du lecteur** : Studio, Bakélite, Cassette, Vinyle, Néon et Papier.
+
+## Installation (Docker)
+
+```yaml
+services:
+  onderra:
+    image: ghcr.io/narmod/onderra:latest
+    restart: unless-stopped
+    ports: ["8790:8790"]
+    environment: [TZ=Europe/Paris]
+    volumes: ["./data:/data"]
+```
+
+Ensuite, ouvrez `http://<serveur>:8790`. Sur iPhone, dans Safari : Partager, puis « Sur l'écran d'accueil ».
+
+## Développement
+
+```bash
+pip install -r requirements.txt pytest
+python tools/fake_station.py 8901 &      # fausse radio locale
+DATA_DIR=./data uvicorn onderra.main:create_app --factory --port 8790
+pytest -q
+```
+
+## Feuille de route
+
+- Coupure automatique des publicités, en s'appuyant sur le tampon : métadonnées, silences et jingles.
+- Découverte automatique des grilles RadioDNS.
+- Profils multi-utilisateurs.
+
+Licence : AGPL-3.0. hls.js est sous licence Apache-2.0 (`onderra/static/vendor`).

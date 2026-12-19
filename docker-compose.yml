@@ -1,0 +1,13 @@
+# Onderra sur le NAS (Container Station) ou n'importe quel ordinateur avec Docker.
+services:
+  onderra:
+    image: ghcr.io/narmod/onderra:latest
+    container_name: onderra
+    pull_policy: always
+    restart: unless-stopped
+    ports:
+      - "8790:8790"
+    environment:
+      - TZ=Europe/Paris
+    volumes:
+      - /share/Container/onderra:/data   # sur un autre ordinateur : ./data:/data

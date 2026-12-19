@@ -1,0 +1,529 @@
+"""Serveur web : API + web app installable."""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import shutil
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__, APP_NAME, sources
+from .db import DB
+from .recorder import Recorder
+from .tuner import TunerManager
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("onderra")
+
+DATA = Path(os.environ.get("DATA_DIR", "/data"))
+STATIC = Path(__file__).parent / "static"
+
+DEFAULTS = {
+    "buffer_hours": 3,          # tampon des stations favorites
+    "demand_minutes": 60,       # tampon des autres stations écoutées
+    "linger_minutes": 20,       # récepteur gardé actif après l'écoute
+    "preroll_minutes": 5,       # préchargement avant une émission préférée
+    "buffer_kbps": 96,          # qualité du tampon (AAC)
+    "record_kbps": 64,          # qualité des enregistrements (AAC, ~29 Mo/h)
+    "country": "FR",
+    "timezone": os.environ.get("TZ", "Europe/Paris"),
+    "radiofrance_token": "",
+    "base_url": "",             # adresse publique pour le flux podcast (sinon celle de la requête)
+    "skin": "studio",
+}
+
+
+class App:
+    def __init__(self, data: Path):
+        self.data = data
+        self.db = DB(data / "onderra.db")
+        if not self.db.get("feed_token"):
+            self.db.set("feed_token", secrets.token_urlsafe(12))
+        self._settings_cache: dict | None = None
+        self.tuners = TunerManager(self.db, data / "buffer", self.settings)
+        self.recorder = Recorder(self.db, self.tuners, data / "recordings", self.settings)
+        self._stop = threading.Event()
+
+    def settings(self) -> dict:
+        if self._settings_cache is None:
+            s = dict(DEFAULTS)
+            s.update(self.db.get("settings", {}) or {})
+            self._settings_cache = s
+        return self._settings_cache
+
+    def save_settings(self, patch: dict) -> dict:
+        s = dict(self.db.get("settings", {}) or {})
+        for k, v in patch.items():
+            if k in DEFAULTS:
+                s[k] = type(DEFAULTS[k])(v) if DEFAULTS[k] is not None and v is not None else v
+        self.db.set("settings", s)
+        self._settings_cache = None
+        return self.settings()
+
+    # tâches de fond : grilles, podcasts, titres en cours
+    def start(self) -> None:
+        self.tuners.start()
+        self.recorder.start()
+        threading.Thread(target=self._background, name="background", daemon=True).start()
+
+    def shutdown(self) -> None:
+        self._stop.set()
+        self.recorder.shutdown()
+        self.tuners.shutdown()
+
+    def _background(self) -> None:
+        last_guide = last_pod = 0.0
+        last_icy: dict[str, float] = {}
+        while not self._stop.is_set():
+            now = time.time()
+            try:
+                if now - last_guide > 3 * 3600:
+                    last_guide = now
+                    for st in self.db.q("SELECT * FROM stations WHERE guide_provider IS NOT NULL"):
+                        try:
+                            sources.refresh_guide(self.db, st, self.settings())
+                        except Exception as e:
+                            log.warning("grille %s : %s", st["name"], e)
+                if now - last_pod > 2 * 3600:
+                    last_pod = now
+                    for p in self.db.q("SELECT id FROM podcasts"):
+                        sources.refresh_podcast(self.db, p["id"])
+                for sid, t in list(self.tuners.tuners.items()):
+                    if t.running() and now - last_icy.get(sid, 0) > 45:
+                        last_icy[sid] = now
+                        title = sources.icy_title(t.url)
+                        if title:
+                            prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? "
+                                               "ORDER BY at DESC LIMIT 1", (sid,))
+                            if not prev or prev["title"] != title:
+                                self.db.x("INSERT OR REPLACE INTO nowplaying VALUES(?,?,?)", (sid, now, title))
+                self.db.x("DELETE FROM nowplaying WHERE at < ?", (now - 2 * 86400,))
+                self.db.x("DELETE FROM guide WHERE end < ?", (now - 2 * 86400,))
+            except Exception:
+                log.exception("tâche de fond")
+            self._stop.wait(10)
+
+
+def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
+    core = App(data or DATA)
+
+    @asynccontextmanager
+    async def lifespan(_):
+        if background:
+            core.start()
+        yield
+        core.shutdown()
+
+    app = FastAPI(title=APP_NAME, version=__version__, lifespan=lifespan)
+    app.state.core = core
+    app.add_middleware(GZipMiddleware, minimum_size=800)
+    db = core.db
+
+    def station_or_404(sid: str) -> dict:
+        st = db.one("SELECT * FROM stations WHERE id=?", (sid,))
+        if not st:
+            raise HTTPException(404, "station inconnue")
+        return st
+
+    # ------------------------------------------------------------ état
+    @app.get("/api/state")
+    def state():
+        s = dict(core.settings())
+        s["radiofrance_token"] = bool(s.get("radiofrance_token"))
+        return {"name": APP_NAME, "version": __version__, "settings": s,
+                "feed_token": db.get("feed_token"), "time": time.time()}
+
+    @app.put("/api/settings")
+    def put_settings(patch: dict = Body(...)):
+        if patch.get("radiofrance_token") is True:
+            patch.pop("radiofrance_token")
+        s = dict(core.save_settings(patch))
+        s["radiofrance_token"] = bool(s.get("radiofrance_token"))
+        return s
+
+    @app.get("/api/storage")
+    def storage():
+        def size(p: Path) -> int:
+            return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
+        du = shutil.disk_usage(core.data)
+        return {"buffer": size(core.data / "buffer"), "recordings": size(core.data / "recordings"),
+                "free": du.free, "total": du.total}
+
+    # ------------------------------------------------------------ annuaire
+    @app.get("/api/directory")
+    def directory(q: str = "", country: str = "", tag: str = ""):
+        try:
+            rows = sources.directory_search(q, country, tag)
+        except Exception as e:
+            raise HTTPException(502, str(e))
+        mine = {r["id"] for r in db.q("SELECT id FROM stations WHERE favorite=1")}
+        for r in rows:
+            r["favorite"] = r["id"] in mine
+        return rows
+
+    # ------------------------------------------------------------ stations
+    @app.get("/api/stations")
+    def stations(all: bool = False):
+        rows = db.q("SELECT * FROM stations " + ("" if all else "WHERE favorite=1 ") +
+                    "ORDER BY favorite DESC, position, name COLLATE NOCASE")
+        return [enrich(r) for r in rows]
+
+    def enrich(st: dict) -> dict:
+        now = time.time()
+        st = dict(st)
+        st["buffer"] = core.tuners.status(st["id"])
+        cur = db.one("SELECT title, subtitle, start, end FROM guide WHERE station_id=? AND start<=? AND end>? "
+                     "ORDER BY start DESC LIMIT 1", (st["id"], now, now))
+        st["on_air"] = cur or current_show(st["id"], now)
+        np = db.one("SELECT title, at FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (st["id"],))
+        st["now_playing"] = np if np and now - np["at"] < 1800 else None
+        return st
+
+    def current_show(sid: str, now: float):
+        from .recorder import occurrences
+        for sh in db.q("SELECT * FROM shows WHERE station_id=?", (sid,)):
+            for a, b in occurrences(sh, now, now + 1, core.recorder.tz()):
+                if a <= now < b:
+                    return {"title": sh["title"], "subtitle": None, "start": a, "end": b}
+        return None
+
+    @app.post("/api/stations")
+    def add_station(st: dict = Body(...)):
+        if not st.get("url") or not st.get("name"):
+            raise HTTPException(400, "nom et adresse du flux obligatoires")
+        sid = st.get("id") or f"custom-{uuid.uuid4().hex[:10]}"
+        rf = sources.guess_radiofrance(st["name"])
+        pos = (db.one("SELECT MAX(position) m FROM stations")["m"] or 0) + 1
+        db.x("""INSERT INTO stations(id,name,url,homepage,favicon,country,tags,codec,bitrate,favorite,position,
+                guide_provider,guide_ref,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET favorite=MAX(favorite, excluded.favorite), url=excluded.url""",
+             (sid, st["name"].strip(), st["url"].strip(), st.get("homepage"), st.get("favicon"), st.get("country"),
+              st.get("tags"), st.get("codec"), st.get("bitrate") or 0, 1 if st.get("favorite", True) else 0, pos,
+              "radiofrance" if rf else None, rf, time.time()))
+        if not sid.startswith("custom-"):
+            threading.Thread(target=sources.directory_click, args=(sid,), daemon=True).start()
+        return enrich(station_or_404(sid))
+
+    @app.patch("/api/stations/{sid}")
+    def patch_station(sid: str, patch: dict = Body(...)):
+        station_or_404(sid)
+        allowed = {"name", "url", "favicon", "favorite", "position", "always_buffer", "guide_provider", "guide_ref"}
+        for k, v in patch.items():
+            if k in allowed:
+                db.x(f"UPDATE stations SET {k}=? WHERE id=?", (v, sid))
+        if {"guide_provider", "guide_ref"} & set(patch):
+            try:
+                sources.refresh_guide(db, station_or_404(sid), core.settings())
+            except Exception as e:
+                raise HTTPException(502, f"grille : {e}")
+        return enrich(station_or_404(sid))
+
+    @app.post("/api/stations/order")
+    def order(ids: list[str] = Body(...)):
+        for i, sid in enumerate(ids):
+            db.x("UPDATE stations SET position=? WHERE id=?", (i, sid))
+        return {"ok": True}
+
+    @app.delete("/api/stations/{sid}")
+    def del_station(sid: str):
+        if db.one("SELECT 1 FROM recordings WHERE station_id=?", (sid,)):
+            db.x("UPDATE stations SET favorite=0, always_buffer=0 WHERE id=?", (sid,))
+        else:
+            db.x("DELETE FROM stations WHERE id=?", (sid,))
+            db.x("DELETE FROM shows WHERE station_id=?", (sid,))
+        return {"ok": True}
+
+    # ------------------------------------------------------------ direct + tampon
+    @app.post("/api/stations/{sid}/tune")
+    def tune(sid: str):
+        station_or_404(sid)
+        core.tuners.touch(sid)
+        db.x("UPDATE stations SET last_played=? WHERE id=?", (time.time(), sid))
+        core.tuners.tick()
+        return core.tuners.status(sid)
+
+    @app.get("/api/stations/{sid}/buffer")
+    def buffer(sid: str):
+        station_or_404(sid)
+        return core.tuners.status(sid)
+
+    @app.get("/api/stations/{sid}/live.m3u8")
+    def live(sid: str, at: float | None = None):
+        station_or_404(sid)
+        core.tuners.touch(sid)
+        pl = core.tuners.playlist(sid, at=at)
+        if pl is None:
+            raise HTTPException(425, "tampon en préparation")
+        return Response(pl, media_type="application/vnd.apple.mpegurl",
+                        headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/stations/{sid}/seg/{seq}.ts")
+    def segment(sid: str, seq: int):
+        row = db.one("SELECT file FROM segments WHERE station_id=? AND seq=?", (sid, seq))
+        if not row:
+            raise HTTPException(404)
+        path = core.tuners.root / row["file"]
+        if not path.exists():
+            raise HTTPException(404)
+        return FileResponse(path, media_type="video/mp2t",
+                            headers={"Cache-Control": "public, max-age=86400, immutable"})
+
+    @app.get("/api/stations/{sid}/history")
+    def history(sid: str, since: float = 0):
+        """Titres diffusés (ICY) et émissions, pour la frise du tampon."""
+        return {"tracks": db.q("SELECT at, title FROM nowplaying WHERE station_id=? AND at>=? ORDER BY at",
+                               (sid, since)),
+                "shows": db.q("SELECT start, end, title FROM guide WHERE station_id=? AND end>=? ORDER BY start",
+                              (sid, since))}
+
+    # ------------------------------------------------------------ grilles
+    @app.get("/api/guide")
+    def guide(day: str | None = None, station: str | None = None):
+        import datetime as dt
+        tz = core.recorder.tz()
+        d = dt.date.fromisoformat(day) if day else dt.datetime.now(tz).date()
+        a = dt.datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
+        b = a + 86400
+        sts = [station_or_404(station)] if station else db.q(
+            "SELECT * FROM stations WHERE favorite=1 ORDER BY position, name")
+        from .recorder import occurrences
+        out = []
+        for st in sts:
+            items = [dict(x, kind="guide") for x in db.q(
+                "SELECT start,end,title,subtitle,url FROM guide WHERE station_id=? AND end>? AND start<? ORDER BY start",
+                (st["id"], a, b))]
+            for sh in db.q("SELECT * FROM shows WHERE station_id=?", (st["id"],)):
+                for s, e in occurrences(sh, a, b, tz):
+                    items.append({"start": s, "end": e, "title": sh["title"], "subtitle": None, "kind": "mine",
+                                  "show_id": sh["id"], "favorite": sh["favorite"], "record": sh["record"]})
+            items.sort(key=lambda x: x["start"])
+            out.append({"station": {k: st[k] for k in ("id", "name", "favicon", "guide_provider")},
+                        "items": items})
+        return {"day": d.isoformat(), "start": a, "end": b, "stations": out}
+
+    @app.post("/api/guide/refresh")
+    def guide_refresh():
+        res = {}
+        for st in db.q("SELECT * FROM stations WHERE guide_provider IS NOT NULL"):
+            try:
+                res[st["name"]] = sources.refresh_guide(db, st, core.settings())
+            except Exception as e:
+                res[st["name"]] = f"erreur : {e}"
+        return res
+
+    # ------------------------------------------------------------ émissions (grille perso)
+    @app.get("/api/shows")
+    def shows():
+        return db.q("SELECT s.*, st.name station_name FROM shows s JOIN stations st ON st.id=s.station_id "
+                    "ORDER BY s.start")
+
+    @app.post("/api/shows")
+    def add_show(sh: dict = Body(...)):
+        station_or_404(sh["station_id"])
+        validate_show(sh)
+        sid = db.x("INSERT INTO shows(station_id,title,days,start,duration,favorite,record,keep,created) "
+                   "VALUES(?,?,?,?,?,?,?,?,?)",
+                   (sh["station_id"], sh["title"], sh["days"], sh["start"], int(sh["duration"]),
+                    1 if sh.get("favorite", True) else 0, 1 if sh.get("record") else 0,
+                    int(sh.get("keep") or 10), time.time()))
+        core.recorder.tick()
+        return db.one("SELECT * FROM shows WHERE id=?", (sid,))
+
+    @app.patch("/api/shows/{show_id}")
+    def patch_show(show_id: int, patch: dict = Body(...)):
+        cur = db.one("SELECT * FROM shows WHERE id=?", (show_id,))
+        if not cur:
+            raise HTTPException(404)
+        cur.update({k: v for k, v in patch.items() if k in
+                    {"title", "days", "start", "duration", "favorite", "record", "keep"}})
+        validate_show(cur)
+        db.x("UPDATE shows SET title=?,days=?,start=?,duration=?,favorite=?,record=?,keep=? WHERE id=?",
+             (cur["title"], cur["days"], cur["start"], int(cur["duration"]), int(bool(cur["favorite"])),
+              int(bool(cur["record"])), int(cur["keep"]), show_id))
+        if not cur["record"]:
+            db.x("DELETE FROM recordings WHERE show_id=? AND status='scheduled'", (show_id,))
+        core.recorder.tick()
+        return cur
+
+    @app.delete("/api/shows/{show_id}")
+    def del_show(show_id: int):
+        db.x("DELETE FROM recordings WHERE show_id=? AND status='scheduled'", (show_id,))
+        db.x("DELETE FROM shows WHERE id=?", (show_id,))
+        return {"ok": True}
+
+    def validate_show(sh: dict) -> None:
+        import re
+        if not sh.get("title") or not re.fullmatch(r"[0-6]{1,7}", str(sh.get("days", ""))) \
+                or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(sh.get("start", ""))) \
+                or not 1 <= int(sh.get("duration") or 0) <= 24 * 60:
+            raise HTTPException(400, "émission incomplète (titre, jours, heure HH:MM, durée en minutes)")
+
+    # ------------------------------------------------------------ enregistrements
+    @app.get("/api/recordings")
+    def recordings():
+        rows = db.q("SELECT r.*, s.name station_name, s.favicon FROM recordings r "
+                    "LEFT JOIN stations s ON s.id=r.station_id ORDER BY r.start DESC LIMIT 500")
+        prog = {p["item"]: p for p in db.q("SELECT * FROM progress WHERE item LIKE 'rec:%'")}
+        for r in rows:
+            r["progress"] = prog.get(f"rec:{r['id']}")
+        return rows
+
+    @app.post("/api/recordings")
+    def add_recording(r: dict = Body(...)):
+        """Programmer un enregistrement, ou garder un extrait déjà dans le tampon."""
+        st = station_or_404(r["station_id"])
+        start, end = float(r["start"]), float(r["end"])
+        if end <= start or end - start > 12 * 3600:
+            raise HTTPException(400, "créneau invalide (12 h maximum)")
+        rid = db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES(?,?,?,?,'scheduled',?)",
+                   (st["id"], r.get("title") or f"{st['name']} – {time.strftime('%d/%m %H:%M', time.localtime(start))}",
+                    start, end, time.time()))
+        if end < time.time() - 5:
+            return core.recorder.export(rid)
+        core.recorder.tick()
+        return db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+
+    @app.patch("/api/recordings/{rid}")
+    def patch_recording(rid: int, patch: dict = Body(...)):
+        if "title" in patch:
+            db.x("UPDATE recordings SET title=? WHERE id=?", (patch["title"], rid))
+        if "end" in patch:
+            db.x("UPDATE recordings SET end=? WHERE id=? AND status IN ('scheduled','recording')",
+                 (float(patch["end"]), rid))
+        return db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+
+    @app.delete("/api/recordings/{rid}")
+    def del_recording(rid: int):
+        core.recorder.delete(rid)
+        return {"ok": True}
+
+    @app.get("/api/recordings/{rid}/audio")
+    def rec_audio(rid: int, token: str | None = None):
+        r = db.one("SELECT file, title FROM recordings WHERE id=? AND status='done'", (rid,))
+        if not r:
+            raise HTTPException(404)
+        return FileResponse(core.data / "recordings" / r["file"], media_type="audio/mp4",
+                            filename=f"{r['title']}.m4a"[:120])
+
+    @app.get("/feed/{token}/recordings.xml")
+    def feed(token: str, request: Request):
+        if token != db.get("feed_token"):
+            raise HTTPException(404)
+        base = core.settings().get("base_url") or str(request.base_url).rstrip("/")
+        rows = db.q("SELECT r.*, s.name station_name FROM recordings r LEFT JOIN stations s ON s.id=r.station_id "
+                    "WHERE status='done' ORDER BY start DESC LIMIT 300")
+        items = []
+        for r in rows:
+            url = f"{base}/media/{token}/{r['id']}.m4a"
+            items.append(
+                f"<item><title>{escape(r['title'])}</title><guid isPermaLink=\"false\">rec-{r['id']}</guid>"
+                f"<pubDate>{time.strftime('%a, %d %b %Y %H:%M:%S +0000', time.gmtime(r['end']))}</pubDate>"
+                f"<description>{escape((r['station_name'] or '') + ' – ' + time.strftime('%d/%m/%Y %H:%M', time.localtime(r['start'])))}</description>"
+                f"<enclosure url=\"{escape(url)}\" length=\"{r['size'] or 0}\" type=\"audio/mp4\"/>"
+                f"<itunes:duration>{int(r['end'] - r['start'])}</itunes:duration></item>")
+        xml = ('<?xml version="1.0" encoding="UTF-8"?>'
+               '<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>'
+               f"<title>{escape(APP_NAME)} – mes enregistrements</title><link>{escape(base)}</link>"
+               "<language>fr</language><description>Émissions enregistrées par Onderra</description>"
+               f"<itunes:image href=\"{escape(base)}/icons/icon-1024.png\"/>"
+               "<itunes:block>Yes</itunes:block>"
+               + "".join(items) + "</channel></rss>")
+        return Response(xml, media_type="application/rss+xml")
+
+    @app.get("/media/{token}/{rid}.m4a")
+    def media(token: str, rid: int):
+        if token != db.get("feed_token"):
+            raise HTTPException(404)
+        return rec_audio(rid)
+
+    # ------------------------------------------------------------ podcasts
+    @app.get("/api/podcasts")
+    def podcasts():
+        rows = db.q("SELECT p.*, (SELECT MAX(published) FROM episodes e WHERE e.podcast_id=p.id) latest "
+                    "FROM podcasts p ORDER BY latest DESC")
+        return rows
+
+    @app.get("/api/podcasts/search")
+    def pod_search(q: str):
+        try:
+            return sources.podcast_search(q)
+        except Exception as e:
+            raise HTTPException(502, str(e))
+
+    @app.post("/api/podcasts")
+    def add_podcast(p: dict = Body(...)):
+        url = (p.get("feed_url") or "").strip()
+        if not url.startswith("http"):
+            raise HTTPException(400, "adresse de flux RSS invalide")
+        db.x("INSERT OR IGNORE INTO podcasts(feed_url, title, image) VALUES(?,?,?)",
+             (url, p.get("title"), p.get("image")))
+        pid = db.one("SELECT id FROM podcasts WHERE feed_url=?", (url,))["id"]
+        n = sources.refresh_podcast(db, pid)
+        row = db.one("SELECT * FROM podcasts WHERE id=?", (pid,))
+        if n == 0 and row.get("error"):
+            raise HTTPException(502, f"flux illisible : {row['error']}")
+        return row
+
+    @app.delete("/api/podcasts/{pid}")
+    def del_podcast(pid: int):
+        db.x("DELETE FROM episodes WHERE podcast_id=?", (pid,))
+        db.x("DELETE FROM podcasts WHERE id=?", (pid,))
+        return {"ok": True}
+
+    @app.post("/api/podcasts/{pid}/refresh")
+    def refresh_pod(pid: int):
+        return {"episodes": sources.refresh_podcast(db, pid)}
+
+    @app.get("/api/podcasts/{pid}/episodes")
+    def episodes(pid: int, limit: int = 100):
+        rows = db.q("SELECT * FROM episodes WHERE podcast_id=? ORDER BY published DESC LIMIT ?", (pid, limit))
+        prog = {p["item"]: p for p in db.q("SELECT * FROM progress WHERE item LIKE ?", (f"ep:{pid}:%",))}
+        for r in rows:
+            r["progress"] = prog.get(f"ep:{pid}:{r['guid']}")
+        return rows
+
+    @app.get("/api/episodes/latest")
+    def latest_episodes(limit: int = 30):
+        rows = db.q("SELECT e.*, p.title podcast_title, p.image podcast_image FROM episodes e "
+                    "JOIN podcasts p ON p.id=e.podcast_id ORDER BY e.published DESC LIMIT ?", (limit,))
+        prog = {p["item"]: p for p in db.q("SELECT * FROM progress WHERE item LIKE 'ep:%'")}
+        for r in rows:
+            r["progress"] = prog.get(f"ep:{r['podcast_id']}:{r['guid']}")
+        return rows
+
+    # ------------------------------------------------------------ reprise de lecture
+    @app.put("/api/progress")
+    def put_progress(p: dict = Body(...)):
+        db.x("INSERT INTO progress(item,position,duration,done,updated) VALUES(?,?,?,?,?) "
+             "ON CONFLICT(item) DO UPDATE SET position=excluded.position, duration=excluded.duration, "
+             "done=excluded.done, updated=excluded.updated",
+             (p["item"], float(p.get("position") or 0), p.get("duration"), 1 if p.get("done") else 0, time.time()))
+        return {"ok": True}
+
+    # ------------------------------------------------------------ web app
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/sw.js", include_in_schema=False)
+    def sw():
+        body = (STATIC / "sw.js").read_text().replace("__VERSION__", __version__)
+        return Response(body, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/healthz", include_in_schema=False)
+    def health():
+        return JSONResponse({"ok": True, "version": __version__})
+
+    app.mount("/", StaticFiles(directory=STATIC), name="static")
+    return app

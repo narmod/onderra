@@ -1,0 +1,147 @@
+"""Enregistrements : extraits du tampon, exportés en AAC (.m4a) compact."""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import subprocess
+import threading
+import time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .db import DB
+from .tuner import TunerManager
+
+log = logging.getLogger("onderra.recorder")
+
+
+def occurrences(show: dict, frm: float, to: float, tz: ZoneInfo) -> list[tuple[float, float]]:
+    """Créneaux (début, fin) d'une émission de la grille perso entre frm et to."""
+    out = []
+    h, m = (int(x) for x in show["start"].split(":"))
+    day = dt.datetime.fromtimestamp(frm, tz).date() - dt.timedelta(days=1)
+    last = dt.datetime.fromtimestamp(to, tz).date()
+    while day <= last:
+        if str(day.weekday()) in show["days"]:
+            s = dt.datetime(day.year, day.month, day.day, h, m, tzinfo=tz).timestamp()
+            e = s + int(show["duration"]) * 60
+            if e > frm and s < to:
+                out.append((s, e))
+        day += dt.timedelta(days=1)
+    return out
+
+
+class Recorder:
+    def __init__(self, db: DB, tuners: TunerManager, rec_dir: Path, settings):
+        self.db = db
+        self.tuners = tuners
+        self.dir = rec_dir
+        self.settings = settings
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self._stop = threading.Event()
+        self.busy = threading.Lock()
+
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.settings()["timezone"])
+
+    def start(self) -> None:
+        threading.Thread(target=self._loop, name="recorder", daemon=True).start()
+
+    def shutdown(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.tick()
+            except Exception:  # pragma: no cover
+                log.exception("recorder tick")
+            self._stop.wait(5.0)
+
+    def tick(self, now: float | None = None) -> None:
+        now = now or time.time()
+        s = self.settings()
+        pre = float(s["preroll_minutes"]) * 60
+        tz = self.tz()
+        # 1) programmer les enregistrements des émissions marquées « enregistrer »
+        for show in self.db.q("SELECT * FROM shows WHERE record=1"):
+            for a, b in occurrences(show, now, now + 36 * 3600, tz):
+                if not self.db.one("SELECT 1 FROM recordings WHERE show_id=? AND start=?", (show["id"], a)):
+                    self.db.x("INSERT OR IGNORE INTO recordings(station_id,show_id,title,start,end,status,created) "
+                              "VALUES(?,?,?,?,?,'scheduled',?)",
+                              (show["station_id"], show["id"], show["title"], a, b, now))
+        # 2) préchargement : émissions préférées et enregistrements à venir
+        for show in self.db.q("SELECT * FROM shows WHERE favorite=1 OR record=1"):
+            for a, b in occurrences(show, now - 6 * 3600, now + pre + 60, tz):
+                if a - pre <= now <= b + 120:
+                    self.tuners.want(show["station_id"], f"show{show['id']}", b + 120)
+        for r in self.db.q("SELECT * FROM recordings WHERE status IN ('scheduled','recording')"):
+            if r["start"] - pre <= now <= r["end"] + 120:
+                self.tuners.want(r["station_id"], f"rec{r['id']}", r["end"] + 120)
+            if r["status"] == "scheduled" and r["start"] <= now < r["end"]:
+                self.db.x("UPDATE recordings SET status='recording' WHERE id=?", (r["id"],))
+        # 3) exporter les enregistrements terminés
+        for r in self.db.q("SELECT * FROM recordings WHERE status IN ('scheduled','recording') "
+                           "AND end + ? < ?", (SEGMENT_GRACE, now)):
+            self.export(r["id"])
+        # 4) ne garder que les N derniers épisodes de chaque émission
+        for show in self.db.q("SELECT id, keep FROM shows WHERE record=1"):
+            old = self.db.q("SELECT id FROM recordings WHERE show_id=? AND status='done' "
+                            "ORDER BY start DESC LIMIT -1 OFFSET ?", (show["id"], max(1, show["keep"])))
+            for r in old:
+                self.delete(r["id"])
+
+    def export(self, rec_id: int) -> dict:
+        with self.busy:
+            r = self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
+            if not r:
+                raise KeyError(rec_id)
+            self.db.x("UPDATE recordings SET status='exporting' WHERE id=?", (rec_id,))
+            segs = self.tuners.segments(r["station_id"], r["start"], r["end"])
+            if not segs:
+                self.db.x("UPDATE recordings SET status='failed', error=? WHERE id=?",
+                          ("aucun son reçu pendant ce créneau", rec_id))
+                return self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
+            root = self.tuners.root
+            lst = self.dir / f"rec{rec_id}.txt"
+            lst.write_text("".join(f"file '{(root / s['file']).as_posix()}'\n" for s in segs))
+            offset = max(0.0, r["start"] - segs[0]["start"])
+            duration = min(r["end"], segs[-1]["start"] + segs[-1]["duration"]) - max(r["start"], segs[0]["start"])
+            name = f"{time.strftime('%Y%m%d-%H%M', time.localtime(r['start']))}-{rec_id}.m4a"
+            out = self.dir / name
+            kbps = int(self.settings()["record_kbps"])
+            cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                   "-f", "concat", "-safe", "0", "-i", str(lst),
+                   "-ss", f"{offset:.2f}", "-t", f"{max(1.0, duration):.2f}",
+                   "-vn", "-c:a", "aac", "-b:a", f"{kbps}k",
+                   "-metadata", f"title={r['title']}",
+                   "-movflags", "+faststart", str(out)]
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            lst.unlink(missing_ok=True)
+            if p.returncode != 0 or not out.exists():
+                self.db.x("UPDATE recordings SET status='failed', error=? WHERE id=?",
+                          ((p.stderr or "ffmpeg")[-300:], rec_id))
+            else:
+                gaps = coverage_gap(segs, r["start"], r["end"])
+                self.db.x("UPDATE recordings SET status='done', file=?, size=?, error=? WHERE id=?",
+                          (name, out.stat().st_size,
+                           f"{int(gaps // 60)} min manquantes (flux coupé)" if gaps > 60 else None, rec_id))
+            return self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
+
+    def delete(self, rec_id: int) -> None:
+        r = self.db.one("SELECT file FROM recordings WHERE id=?", (rec_id,))
+        if r and r["file"]:
+            (self.dir / r["file"]).unlink(missing_ok=True)
+        self.db.x("DELETE FROM recordings WHERE id=?", (rec_id,))
+        self.db.x("DELETE FROM progress WHERE item=?", (f"rec:{rec_id}",))
+
+
+SEGMENT_GRACE = 20  # secondes après la fin pour laisser arriver le dernier segment
+
+
+def coverage_gap(segs: list[dict], start: float, end: float) -> float:
+    covered = 0.0
+    for s in segs:
+        a, b = max(start, s["start"]), min(end, s["start"] + s["duration"])
+        covered += max(0.0, b - a)
+    return max(0.0, (end - start) - covered)

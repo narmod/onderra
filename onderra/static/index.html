@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Onderra</title>
+<meta name="description" content="La radio sans pub, avec retour en arrière, enregistrements et podcasts.">
+<meta name="theme-color" content="#0d0f16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Onderra">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-skin="studio">
+<div id="app">
+  <header class="top">
+    <div class="brand"><img src="icons/icon-192.png" alt=""><span>Onderra</span></div>
+    <div class="top-right">
+      <span id="clock" class="clock"></span>
+      <button class="icon-btn" id="btn-settings" aria-label="Réglages">
+        <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <a href="#/" data-tab="listen"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19a10 10 0 0 1 0-14M19 5a10 10 0 0 1 0 14"/></svg><span>Écouter</span></a>
+    <a href="#/guide" data-tab="guide"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4M7 13.5h4M7 17h7"/></svg><span>Grilles</span></a>
+    <a href="#/explore" data-tab="explore"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>Explorer</span></a>
+    <a href="#/podcasts" data-tab="podcasts"><svg viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/></svg><span>Podcasts</span></a>
+    <a href="#/library" data-tab="library"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.2"/></svg><span>Mes émissions</span></a>
+  </nav>
+
+  <main id="view" tabindex="-1"></main>
+
+  <!-- mini lecteur -->
+  <div id="mini" class="mini hidden" role="button" aria-label="Ouvrir le lecteur">
+    <div class="mini-progress"><i></i></div>
+    <img class="mini-art" alt="">
+    <div class="mini-text"><b></b><small></small></div>
+    <span class="mini-live"></span>
+    <button class="icon-btn mini-play" aria-label="Lecture / pause"></button>
+  </div>
+
+  <!-- lecteur plein écran -->
+  <section id="player" class="player" aria-hidden="true">
+    <div class="player-bg"></div>
+    <header class="player-top">
+      <button class="icon-btn" data-act="close" aria-label="Réduire"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      <div class="player-source"></div>
+      <button class="icon-btn" data-act="skins" aria-label="Changer de skin"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5C21 6.3 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="14.5" cy="7" r="1.2"/></svg></button>
+    </header>
+    <div class="stage" id="stage"></div>
+    <div class="player-meta">
+      <h2 class="p-title"></h2>
+      <p class="p-sub"></p>
+      <p class="p-track"></p>
+    </div>
+    <div class="timeline" id="timeline">
+      <div class="tl-bar"><div class="tl-shows"></div><div class="tl-fill"></div><div class="tl-head"></div></div>
+      <div class="tl-labels"><span class="tl-left"></span><span class="tl-mid"></span><span class="tl-right"></span></div>
+    </div>
+    <div class="controls">
+      <button class="ctl small" data-act="speed" aria-label="Vitesse">1×</button>
+      <button class="ctl" data-act="back" aria-label="Reculer de 30 secondes"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><text x="12" y="15.5" text-anchor="middle">30</text></svg></button>
+      <button class="ctl play" data-act="play" aria-label="Lecture / pause"></button>
+      <button class="ctl" data-act="fwd" aria-label="Avancer de 30 secondes"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/><text x="12" y="15.5" text-anchor="middle">30</text></svg></button>
+      <button class="ctl small live-btn" data-act="live" aria-label="Revenir au direct">DIRECT</button>
+    </div>
+    <div class="player-actions">
+      <button class="chip" data-act="showstart">⤺ Début de l'émission</button>
+      <button class="chip" data-act="clip">✂ Garder les 30 dernières min</button>
+      <button class="chip" data-act="rec">⏺ Enregistrer la suite</button>
+      <button class="chip" data-act="sleep">☾ Minuterie</button>
+    </div>
+  </section>
+
+  <div id="sheet" class="sheet" aria-hidden="true"><div class="sheet-card"></div></div>
+  <div id="toast" class="toast"></div>
+  <audio id="audio" preload="auto" playsinline></audio>
+</div>
+<script src="vendor/hls.light.min.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>

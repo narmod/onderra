@@ -1,0 +1,133 @@
+"""SQLite : un seul fichier dans /data, accès protégé par un verrou."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS stations (
+  id TEXT PRIMARY KEY,            -- uuid radio-browser ou 'custom-…'
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  homepage TEXT, favicon TEXT, country TEXT, tags TEXT, codec TEXT, bitrate INTEGER,
+  favorite INTEGER DEFAULT 0,
+  position INTEGER DEFAULT 0,
+  always_buffer INTEGER DEFAULT 0, -- tampon permanent (retour en arrière dès l'ouverture)
+  guide_provider TEXT,             -- 'radiofrance' | 'spi' | NULL
+  guide_ref TEXT,                  -- code station Radio France ou URL SPI
+  last_played REAL,
+  created REAL
+);
+CREATE TABLE IF NOT EXISTS segments (
+  station_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  file TEXT NOT NULL,
+  start REAL NOT NULL,            -- heure murale (epoch) du début
+  duration REAL NOT NULL,
+  disc INTEGER DEFAULT 0,         -- 1 = rupture avant ce segment (reconnexion)
+  PRIMARY KEY (station_id, seq)
+);
+CREATE INDEX IF NOT EXISTS seg_time ON segments(station_id, start);
+CREATE TABLE IF NOT EXISTS shows (       -- grille perso + émissions préférées
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  days TEXT NOT NULL,              -- '0123456' (lundi = 0)
+  start TEXT NOT NULL,             -- 'HH:MM'
+  duration INTEGER NOT NULL,       -- minutes
+  favorite INTEGER DEFAULT 1,      -- préchargement du tampon
+  record INTEGER DEFAULT 0,        -- enregistrement automatique
+  keep INTEGER DEFAULT 10,         -- nombre d'épisodes gardés
+  created REAL
+);
+CREATE TABLE IF NOT EXISTS recordings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id TEXT NOT NULL,
+  show_id INTEGER,
+  title TEXT NOT NULL,
+  start REAL NOT NULL,
+  end REAL NOT NULL,
+  status TEXT DEFAULT 'scheduled', -- scheduled | recording | exporting | done | failed
+  file TEXT, size INTEGER, error TEXT,
+  created REAL,
+  UNIQUE (show_id, start)
+);
+CREATE TABLE IF NOT EXISTS guide (
+  station_id TEXT NOT NULL,
+  start REAL NOT NULL,
+  end REAL NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT, url TEXT, image TEXT,
+  source TEXT,
+  PRIMARY KEY (station_id, start)
+);
+CREATE TABLE IF NOT EXISTS nowplaying (
+  station_id TEXT NOT NULL,
+  at REAL NOT NULL,
+  title TEXT NOT NULL,
+  PRIMARY KEY (station_id, at)
+);
+CREATE TABLE IF NOT EXISTS podcasts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  feed_url TEXT UNIQUE NOT NULL,
+  title TEXT, author TEXT, image TEXT, description TEXT,
+  updated REAL, error TEXT
+);
+CREATE TABLE IF NOT EXISTS episodes (
+  podcast_id INTEGER NOT NULL,
+  guid TEXT NOT NULL,
+  title TEXT, published REAL, audio_url TEXT, duration REAL, description TEXT, image TEXT,
+  PRIMARY KEY (podcast_id, guid)
+);
+CREATE TABLE IF NOT EXISTS progress (   -- reprise de lecture
+  item TEXT PRIMARY KEY,                -- 'ep:<podcast>:<guid>' | 'rec:<id>'
+  position REAL, duration REAL, done INTEGER DEFAULT 0, updated REAL
+);
+"""
+
+
+class DB:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.conn.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
+        with self.lock:
+            self.conn.executescript(SCHEMA)
+
+    def q(self, sql: str, args: tuple | list = ()) -> list[dict[str, Any]]:
+        with self.lock:
+            return [dict(r) for r in self.conn.execute(sql, args).fetchall()]
+
+    def one(self, sql: str, args: tuple | list = ()) -> dict[str, Any] | None:
+        rows = self.q(sql, args)
+        return rows[0] if rows else None
+
+    def x(self, sql: str, args: tuple | list = ()) -> int:
+        with self.lock:
+            cur = self.conn.execute(sql, args)
+            return cur.lastrowid or cur.rowcount
+
+    def many(self, sql: str, rows: list) -> None:
+        with self.lock:
+            self.conn.execute("BEGIN")
+            try:
+                self.conn.executemany(sql, rows)
+                self.conn.execute("COMMIT")
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+
+    # réglages clé/valeur (JSON)
+    def get(self, key: str, default: Any = None) -> Any:
+        row = self.one("SELECT v FROM kv WHERE k=?", (key,))
+        return json.loads(row["v"]) if row else default
+
+    def set(self, key: str, value: Any) -> None:
+        self.x("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+               (key, json.dumps(value)))
