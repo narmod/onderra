@@ -140,3 +140,46 @@ def test_static_and_settings(client):
     s = client.put("/api/settings", json={"buffer_hours": 6, "radiofrance_token": "abc", "inconnu": 1}).json()
     assert s["buffer_hours"] == 6 and s["radiofrance_token"] is True and "inconnu" not in s
     assert client.get("/api/state").json()["settings"]["radiofrance_token"] is True
+
+
+def test_artwork_page_images():
+    import httpx
+    from onderra import artwork
+    html = ('<html><head><link rel="icon" href="/fav.ico">'
+            '<link rel="apple-touch-icon" sizes="180x180" href="/apple.png">'
+            '<meta property="og:image" content="https://cdn.example/og.jpg"></head></html>')
+    c = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, text=html)))
+    icon, og = artwork.page_images("https://radio.example/", c)
+    assert icon == "https://radio.example/apple.png" and og == "https://cdn.example/og.jpg"
+    assert artwork.domain("https://www.radiofrance.fr/fip") == "radiofrance.fr"
+
+
+def test_cast_music_assistant(client, monkeypatch):
+    import httpx
+    client.post("/api/stations", json={"id": "custom-c", "name": "Cast", "url": "http://127.0.0.1:9/x"})
+    assert client.post("/api/cast", json={"entity_id": "media_player.salon", "station_id": "custom-c"}).status_code == 400
+    client.put("/api/settings", json={"ha_url": "http://ha.local:8123", "ha_token": "secret",
+                                       "base_url": "http://nas:8790"})
+    calls = []
+
+    def fake(method, url, json=None, **kw):
+        calls.append((method, url, json))
+        if url.endswith("/api/states"):
+            return httpx.Response(200, json=[
+                {"entity_id": "media_player.salon", "state": "idle",
+                 "attributes": {"friendly_name": "Salon", "mass_player_type": "player"}},
+                {"entity_id": "media_player.tv", "state": "off", "attributes": {"friendly_name": "TV"}},
+                {"entity_id": "light.x", "state": "on", "attributes": {}}])
+        return httpx.Response(200, json=[])
+    monkeypatch.setattr(httpx, "request", fake)
+    players = client.get("/api/cast/players").json()
+    assert [p["entity_id"] for p in players] == ["media_player.salon", "media_player.tv"]
+    assert players[0]["music_assistant"]
+    r = client.post("/api/cast", json={"entity_id": "media_player.salon", "station_id": "custom-c", "at": 1000.5}).json()
+    assert r["url"] == "http://nas:8790/api/stations/custom-c/stream.ts?at=1000.5"
+    method, url, body = calls[-1]
+    assert url.endswith("/api/services/music_assistant/play_media") and body["media_type"] == "radio"
+    s = client.get("/api/state").json()["settings"]
+    assert s["ha_token"] is True
+    m3u = client.get("/stations.m3u").text
+    assert "custom-c/stream.ts" in m3u

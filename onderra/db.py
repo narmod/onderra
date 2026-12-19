@@ -91,6 +91,15 @@ CREATE TABLE IF NOT EXISTS progress (   -- reprise de lecture
 """
 
 
+# colonnes ajoutées après la 0.1.0
+MIGRATIONS = [
+    ("stations", "logo", "TEXT"),          # logo officiel trouvé (Wikidata, site de la radio)
+    ("stations", "logo_checked", "REAL"),  # date de la dernière recherche
+    ("nowplaying", "image", "TEXT"),       # pochette du morceau
+    ("nowplaying", "artist_image", "TEXT"),
+]
+
+
 class DB:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,6 +108,10 @@ class DB:
         self.lock = threading.RLock()
         with self.lock:
             self.conn.executescript(SCHEMA)
+            for table, col, decl in MIGRATIONS:
+                cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                if col not in cols:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
     def q(self, sql: str, args: tuple | list = ()) -> list[dict[str, Any]]:
         with self.lock:

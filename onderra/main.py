@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, APP_NAME, sources
+from . import __version__, APP_NAME, artwork, sources
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -41,6 +41,8 @@ DEFAULTS = {
     "radiofrance_token": "",
     "base_url": "",             # adresse publique pour le flux podcast (sinon celle de la requête)
     "skin": "studio",
+    "ha_url": "",               # Home Assistant, pour Music Assistant (ex. http://192.168.3.3:8123)
+    "ha_token": "",             # jeton longue durée créé dans le profil HA
 }
 
 
@@ -84,7 +86,7 @@ class App:
         self.tuners.shutdown()
 
     def _background(self) -> None:
-        last_guide = last_pod = 0.0
+        last_guide = last_pod = last_logo = 0.0
         last_icy: dict[str, float] = {}
         while not self._stop.is_set():
             now = time.time()
@@ -96,6 +98,10 @@ class App:
                             sources.refresh_guide(self.db, st, self.settings())
                         except Exception as e:
                             log.warning("grille %s : %s", st["name"], e)
+                if now - last_logo > 600:
+                    last_logo = now
+                    artwork.fill_station_logos(self.db)
+                    artwork.fill_guide_images(self.db)
                 if now - last_pod > 2 * 3600:
                     last_pod = now
                     for p in self.db.q("SELECT id FROM podcasts"):
@@ -108,7 +114,9 @@ class App:
                             prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? "
                                                "ORDER BY at DESC LIMIT 1", (sid,))
                             if not prev or prev["title"] != title:
-                                self.db.x("INSERT OR REPLACE INTO nowplaying VALUES(?,?,?)", (sid, now, title))
+                                cover, artist_img = artwork.track_art(title)
+                                self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image,artist_image) "
+                                          "VALUES(?,?,?,?,?)", (sid, now, title, cover, artist_img))
                 self.db.x("DELETE FROM nowplaying WHERE at < ?", (now - 2 * 86400,))
                 self.db.x("DELETE FROM guide WHERE end < ?", (now - 2 * 86400,))
             except Exception:
@@ -142,15 +150,18 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def state():
         s = dict(core.settings())
         s["radiofrance_token"] = bool(s.get("radiofrance_token"))
+        s["ha_token"] = bool(s.get("ha_token"))
         return {"name": APP_NAME, "version": __version__, "settings": s,
                 "feed_token": db.get("feed_token"), "time": time.time()}
 
     @app.put("/api/settings")
     def put_settings(patch: dict = Body(...)):
-        if patch.get("radiofrance_token") is True:
-            patch.pop("radiofrance_token")
+        for secret in ("radiofrance_token", "ha_token"):
+            if patch.get(secret) is True:
+                patch.pop(secret)
         s = dict(core.save_settings(patch))
         s["radiofrance_token"] = bool(s.get("radiofrance_token"))
+        s["ha_token"] = bool(s.get("ha_token"))
         return s
 
     @app.get("/api/storage")
@@ -184,10 +195,12 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         now = time.time()
         st = dict(st)
         st["buffer"] = core.tuners.status(st["id"])
-        cur = db.one("SELECT title, subtitle, start, end FROM guide WHERE station_id=? AND start<=? AND end>? "
+        st["art"] = st.get("logo") or st.get("favicon") or None
+        cur = db.one("SELECT title, subtitle, start, end, image FROM guide WHERE station_id=? AND start<=? AND end>? "
                      "ORDER BY start DESC LIMIT 1", (st["id"], now, now))
         st["on_air"] = cur or current_show(st["id"], now)
-        np = db.one("SELECT title, at FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (st["id"],))
+        np = db.one("SELECT title, at, image, artist_image FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1",
+                    (st["id"],))
         st["now_playing"] = np if np and now - np["at"] < 1800 else None
         return st
 
@@ -214,12 +227,14 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
               "radiofrance" if rf else None, rf, time.time()))
         if not sid.startswith("custom-"):
             threading.Thread(target=sources.directory_click, args=(sid,), daemon=True).start()
+        if not st.get("no_artwork"):
+            threading.Thread(target=artwork.resolve_station_logo, args=(db, station_or_404(sid)), daemon=True).start()
         return enrich(station_or_404(sid))
 
     @app.patch("/api/stations/{sid}")
     def patch_station(sid: str, patch: dict = Body(...)):
         station_or_404(sid)
-        allowed = {"name", "url", "favicon", "favorite", "position", "always_buffer", "guide_provider", "guide_ref"}
+        allowed = {"name", "url", "favicon", "logo", "favorite", "position", "always_buffer", "guide_provider", "guide_ref"}
         for k, v in patch.items():
             if k in allowed:
                 db.x(f"UPDATE stations SET {k}=? WHERE id=?", (v, sid))
@@ -283,9 +298,9 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.get("/api/stations/{sid}/history")
     def history(sid: str, since: float = 0):
         """Titres diffusés (ICY) et émissions, pour la frise du tampon."""
-        return {"tracks": db.q("SELECT at, title FROM nowplaying WHERE station_id=? AND at>=? ORDER BY at",
+        return {"tracks": db.q("SELECT at, title, image, artist_image FROM nowplaying WHERE station_id=? AND at>=? ORDER BY at",
                                (sid, since)),
-                "shows": db.q("SELECT start, end, title FROM guide WHERE station_id=? AND end>=? ORDER BY start",
+                "shows": db.q("SELECT start, end, title, subtitle, image FROM guide WHERE station_id=? AND end>=? ORDER BY start",
                               (sid, since))}
 
     # ------------------------------------------------------------ grilles
@@ -302,14 +317,15 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         out = []
         for st in sts:
             items = [dict(x, kind="guide") for x in db.q(
-                "SELECT start,end,title,subtitle,url FROM guide WHERE station_id=? AND end>? AND start<? ORDER BY start",
+                "SELECT start,end,title,subtitle,url,image FROM guide WHERE station_id=? AND end>? AND start<? ORDER BY start",
                 (st["id"], a, b))]
             for sh in db.q("SELECT * FROM shows WHERE station_id=?", (st["id"],)):
                 for s, e in occurrences(sh, a, b, tz):
                     items.append({"start": s, "end": e, "title": sh["title"], "subtitle": None, "kind": "mine",
                                   "show_id": sh["id"], "favorite": sh["favorite"], "record": sh["record"]})
             items.sort(key=lambda x: x["start"])
-            out.append({"station": {k: st[k] for k in ("id", "name", "favicon", "guide_provider")},
+            out.append({"station": {**{k: st[k] for k in ("id", "name", "favicon", "guide_provider")},
+                                    "art": st.get("logo") or st.get("favicon")},
                         "items": items})
         return {"day": d.isoformat(), "start": a, "end": b, "stations": out}
 
@@ -373,7 +389,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     # ------------------------------------------------------------ enregistrements
     @app.get("/api/recordings")
     def recordings():
-        rows = db.q("SELECT r.*, s.name station_name, s.favicon FROM recordings r "
+        rows = db.q("SELECT r.*, s.name station_name, s.favicon, s.logo FROM recordings r "
                     "LEFT JOIN stations s ON s.id=r.station_id ORDER BY r.start DESC LIMIT 500")
         prog = {p["item"]: p for p in db.q("SELECT * FROM progress WHERE item LIKE 'rec:%'")}
         for r in rows:
@@ -510,6 +526,124 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
              "ON CONFLICT(item) DO UPDATE SET position=excluded.position, duration=excluded.duration, "
              "done=excluded.done, updated=excluded.updated",
              (p["item"], float(p.get("position") or 0), p.get("duration"), 1 if p.get("done") else 0, time.time()))
+        return {"ok": True}
+
+    @app.post("/api/stations/{sid}/logo")
+    def refresh_logo(sid: str):
+        st = station_or_404(sid)
+        return {"logo": artwork.resolve_station_logo(db, st)}
+
+    # ------------------------------------------------------------ flux continu (Music Assistant, VLC…)
+    @app.get("/api/stations/{sid}/stream.ts")
+    def stream(sid: str, at: float | None = None):
+        """Flux audio continu depuis le tampon, à partir de l'heure « at » (ou du direct)."""
+        station_or_404(sid)
+        core.tuners.touch(sid)
+        core.tuners.tick()
+
+        def gen():
+            start = at if at else time.time() - 20
+            last_seq = None
+            idle = 0.0
+            while idle < 90:
+                core.tuners.touch(sid)
+                if last_seq is None:
+                    segs = core.tuners.segments(sid, start=start)
+                else:
+                    segs = db.q("SELECT seq,file,start,duration,disc FROM segments WHERE station_id=? AND seq>? "
+                                "ORDER BY seq", (sid, last_seq))
+                if not segs:
+                    time.sleep(1.0)
+                    idle += 1.0
+                    continue
+                idle = 0.0
+                for sg in segs:
+                    try:
+                        yield (core.tuners.root / sg["file"]).read_bytes()
+                    except FileNotFoundError:
+                        pass
+                    last_seq = sg["seq"]
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(gen(), media_type="video/mp2t", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/stations.m3u")
+    def m3u(request: Request):
+        base = core.settings().get("base_url") or str(request.base_url).rstrip("/")
+        lines = ["#EXTM3U"]
+        for st in db.q("SELECT * FROM stations WHERE favorite=1 ORDER BY position, name"):
+            logo = st.get("logo") or st.get("favicon") or ""
+            lines.append(f'#EXTINF:-1 tvg-logo="{logo}",{st["name"]}')
+            lines.append(f"{base}/api/stations/{st['id']}/stream.ts")
+        return Response("\n".join(lines) + "\n", media_type="audio/x-mpegurl")
+
+    # ------------------------------------------------------------ Music Assistant (via Home Assistant)
+    def ha_call(method: str, path: str, body: dict | None = None):
+        s = core.settings()
+        if not s.get("ha_url") or not s.get("ha_token"):
+            raise HTTPException(400, "Home Assistant non configuré (Réglages › Music Assistant)")
+        import httpx
+        try:
+            r = httpx.request(method, s["ha_url"].rstrip("/") + path, json=body, timeout=20,
+                              headers={"Authorization": f"Bearer {s['ha_token']}"})
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Home Assistant injoignable : {e}")
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Home Assistant : {r.status_code} {r.text[:200]}")
+        return r.json() if r.content else None
+
+    @app.get("/api/cast/players")
+    def cast_players():
+        states = ha_call("GET", "/api/states")
+        players = []
+        for e in states:
+            if not e["entity_id"].startswith("media_player."):
+                continue
+            a = e.get("attributes", {})
+            mass = "mass_player_type" in a or a.get("app_id") == "music_assistant"
+            players.append({"entity_id": e["entity_id"], "name": a.get("friendly_name") or e["entity_id"],
+                            "state": e["state"], "music_assistant": mass,
+                            "playing": a.get("media_title") if e["state"] == "playing" else None})
+        players.sort(key=lambda p: (not p["music_assistant"], p["state"] == "unavailable", p["name"].lower()))
+        return players
+
+    @app.post("/api/cast")
+    def cast(body: dict = Body(...), request: Request = None):
+        """Envoie une radio (avec retour en arrière), un enregistrement ou un épisode vers une enceinte."""
+        entity = body.get("entity_id")
+        if not entity:
+            raise HTTPException(400, "enceinte manquante")
+        base = core.settings().get("base_url") or str(request.base_url).rstrip("/")
+        kind = body.get("kind", "live")
+        if kind == "live":
+            sid = body["station_id"]
+            station_or_404(sid)
+            at = body.get("at")
+            url = f"{base}/api/stations/{sid}/stream.ts" + (f"?at={float(at):.1f}" if at else "")
+            media_type = "radio"
+        elif kind == "rec":
+            url = f"{base}/media/{db.get('feed_token')}/{int(body['rec_id'])}.m4a"
+            media_type = "track"
+        else:
+            url = body["url"]
+            media_type = "track"
+        players = {p["entity_id"]: p for p in cast_players()}
+        p = players.get(entity)
+        if not p:
+            raise HTTPException(404, "enceinte inconnue")
+        if p["music_assistant"]:
+            ha_call("POST", "/api/services/music_assistant/play_media",
+                    {"entity_id": entity, "media_id": url, "media_type": media_type, "enqueue": "replace"})
+        else:
+            ha_call("POST", "/api/services/media_player/play_media",
+                    {"entity_id": entity, "media_content_id": url, "media_content_type": "music"})
+        return {"ok": True, "url": url, "player": p["name"]}
+
+    @app.post("/api/cast/control")
+    def cast_control(body: dict = Body(...)):
+        action = body.get("action")
+        if action not in ("media_pause", "media_play", "media_stop", "volume_up", "volume_down"):
+            raise HTTPException(400, "action inconnue")
+        ha_call("POST", f"/api/services/media_player/{action}", {"entity_id": body["entity_id"]})
         return {"ok": True}
 
     # ------------------------------------------------------------ web app

@@ -79,8 +79,8 @@ function initials(name) {
 function hue(name) { let h = 0; for (const c of name || "") h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
 function tint(name) { const h = hue(name); return `background-image:linear-gradient(135deg,hsl(${h} 55% 46%),hsl(${(h + 40) % 360} 60% 28%));color:#fff`; }
 function logo(st, cls = "logo") {
-  const url = st && st.favicon;
-  return url ? `<div class="${cls}" style="background-image:url('${esc(url)}')"></div>`
+  const url = st && (st.art || st.logo || st.favicon);
+  return url ? `<div class="${cls} img" style="background-image:url('${esc(url)}')"></div>`
              : `<div class="${cls}" style="${tint(st && st.name)}">${initials(st && st.name)}</div>`;
 }
 const now = () => Date.now() / 1000;
@@ -109,7 +109,7 @@ const P = {
 
   async playStation(st, { at = null, open = false } = {}) {
     this.stop(false);
-    this.cur = { kind: "live", station: st, title: st.name, art: st.favicon, id: st.id };
+    this.cur = { kind: "live", station: st, title: st.name, art: st.art || st.logo || st.favicon, id: st.id };
     this.render(); if (open) openPlayer();
     this.setLoading(true);
     try { this.buf = await api(`stations/${encodeURIComponent(st.id)}/tune`, { method: "POST" }); }
@@ -244,10 +244,18 @@ const P = {
     const h = this.history.shows || [];
     return h.find((s) => s.start <= at && s.end > at) || (this.cur?.station?.on_air && this.cur.station.on_air.start <= at && this.cur.station.on_air.end > at ? this.cur.station.on_air : null);
   },
-  trackAt(at) {
+  trackObjAt(at) {
     const t = (this.history.tracks || []).filter((x) => x.at <= at + 10);
     const last = t[t.length - 1];
-    return last && at - last.at < 900 ? last.title : (this.cur?.station?.now_playing && !this.history.tracks?.length ? this.cur.station.now_playing.title : "");
+    return last && at - last.at < 900 ? last : (this.cur?.station?.now_playing && !this.history.tracks?.length ? this.cur.station.now_playing : null);
+  },
+  trackAt(at) { const t = this.trackObjAt(at); return t ? t.title : ""; },
+  artNow() {
+    // visuel du moment : pochette du titre, sinon image de l'émission, sinon logo
+    const c = this.cur; if (!c) return null;
+    if (!this.isLive()) return c.art || null;
+    const w = this.wall(), tr = this.trackObjAt(w), sh = this.onAir(w);
+    return (tr && (tr.image || tr.artist_image)) || (sh && sh.image) || c.art || null;
   },
 
   saveProgress(force = false) {
@@ -277,7 +285,14 @@ const P = {
     const track = live ? this.trackAt(w) : "";
     const title = live ? (show ? show.title : c.title) : c.title;
     const sub = live ? (show ? c.title + (show.subtitle ? " · " + show.subtitle : "") : (track || "En direct")) : c.sub || "";
-    $(".mini-art").src = c.art || "icons/icon-192.png";
+    const art = this.artNow();
+    if (art !== this.shownArt) {
+      this.shownArt = art;
+      $(".mini-art").src = art || "icons/icon-192.png";
+      $("#player").style.setProperty("--art", art ? `url('${art}')` : "none");
+      const el = $("#stage .art, #stage .center");
+      if (el) { el.style.backgroundImage = art ? `url('${art}')` : ""; el.textContent = art ? "" : initials(c.title); if (!art) el.setAttribute("style", tint(c.title)); }
+    }
     $(".mini-text b").textContent = title;
     $(".mini-text small").textContent = sub;
     const ml = $(".mini-live");
@@ -290,7 +305,6 @@ const P = {
     $(".p-title").textContent = title;
     $(".p-sub").textContent = live ? (show ? c.title : "") : c.sub || "";
     $(".p-track").textContent = live && track ? "♪ " + track : "";
-    $("#player").style.setProperty("--art", c.art ? `url('${c.art}')` : "none");
     $$("[data-act=showstart],[data-act=clip],[data-act=rec],[data-act=live]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
     $("[data-act=speed]").classList.toggle("hidden", live);
     $("[data-act=speed]").textContent = this.speed + "×";
@@ -371,7 +385,7 @@ function setSkin(id, save = true) {
   renderStage();
 }
 function renderStage() {
-  const c = P.cur || {}, st = c.station || {}, art = c.art;
+  const c = P.cur || {}, st = c.station || {}, art = P.artNow();
   const artStyle = art ? `style="background-image:url('${esc(art)}')"` : `style="${tint(c.title)}"`;
   const name = esc(c.title || "Onderra");
   const stage = $("#stage");
@@ -431,6 +445,7 @@ async function playerAction(act) {
   const c = P.cur;
   if (act === "close") return closePlayer();
   if (act === "skins") return openSettings(true);
+  if (act === "cast") return openCast();
   if (act === "play") return P.toggle();
   if (act === "back") return P.jump(-30);
   if (act === "fwd") return P.jump(30);
@@ -520,7 +535,7 @@ views.listen = async (v) => {
   }
   upcoming.sort((a, b) => a.start - b.start);
   v.innerHTML = `<div class="hello">${hello}</div><p class="hello-sub">${date}</p>
-    <div class="hero">${logo(heroSt)}<div style="min-width:0">
+    <div class="hero">${on && on.image ? `<div class="logo img show" style="background-image:url('${esc(on.image)}')"><span class="mini-logo" style="background-image:url('${esc(heroSt.art || "")}')"></span></div>` : logo(heroSt)}<div style="min-width:0">
       <div class="k">${P.isLive() && P.cur.id === heroSt.id ? "En écoute" : "Reprendre"}</div>
       <h3>${esc(on ? on.title : heroSt.name)}</h3>
       <p>${esc(on ? heroSt.name + " · " + hm(on.start) + "–" + hm(on.end) : heroSt.now_playing ? "♪ " + heroSt.now_playing.title : "En direct")}</p>
@@ -561,7 +576,7 @@ views.guide = async (v) => {
       const tag = it.kind === "mine" ? (it.record ? '<span class="tag">⏺ auto</span>' : '<span class="tag">★</span>') : "";
       const nl = cls === "now" ? `<i class="now-line" style="width:${((t - it.start) / (it.end - it.start)) * 100}%"></i>` : "";
       return `<button class="prog ${cls} ${replay ? "replay" : ""}" data-prog='${esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, show_id: it.show_id || null }))}'>
-        <span class="t">${hm(it.start)}</span><span class="pt"><b>${esc(it.title)}${tag}</b>${it.subtitle ? `<small>${esc(it.subtitle)}</small>` : ""}</span>
+        <span class="t">${hm(it.start)}</span><span class="pt">${it.image ? `<i class="pimg" style="background-image:url('${esc(it.image)}')"></i>` : ""}<b>${esc(it.title)}${tag}</b>${it.subtitle ? `<small>${esc(it.subtitle)}</small>` : ""}</span>
         <span class="muted" style="font-size:12px">${replay ? "↺" : ""}${human(it.end - it.start)}</span>${nl}</button>`;
     }).join("");
     const empty = !gs.items.length ? `<div class="empty" style="padding:16px">Pas de grille pour cette radio.
@@ -782,7 +797,7 @@ views.library = async (v) => {
   if (libTab === "done") {
     body = done.length ? `<div class="list">${done.map((r) => {
       const pr = r.progress, pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
-      return `<div class="item"><button class="txt" style="text-align:left" ${r.status === "done" ? `data-recplay='${esc(JSON.stringify({ url: `api/recordings/${r.id}/audio`, title: r.title, sub: `${r.station_name || ""} · ${dayLabel(r.start)} ${hm(r.start)}`, art: r.favicon, key: `rec:${r.id}`, position: pr ? pr.position : 0, duration: r.end - r.start }))}'` : ""}>
+      return `<div class="item"><button class="txt" style="text-align:left" ${r.status === "done" ? `data-recplay='${esc(JSON.stringify({ url: `api/recordings/${r.id}/audio`, title: r.title, sub: `${r.station_name || ""} · ${dayLabel(r.start)} ${hm(r.start)}`, art: r.logo || r.favicon, key: `rec:${r.id}`, position: pr ? pr.position : 0, duration: r.end - r.start }))}'` : ""}>
         <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start)}${r.size ? " · " + bytes(r.size) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
         ${pct && !(pr && pr.done) ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</button>
         <div class="acts">${r.status === "done" ? `<a href="api/recordings/${r.id}/audio" download aria-label="Télécharger" style="width:36px;height:36px;display:grid;place-items:center;color:var(--muted)">${ICON.dl}</a>` : ""}
@@ -810,6 +825,38 @@ views.library = async (v) => {
     ${storage ? `<p class="muted" style="font-size:13px">Espace utilisé : enregistrements ${bytes(storage.recordings)}, tampon ${bytes(storage.buffer)}, libre ${bytes(storage.free)}.</p>` : ""}`;
 };
 
+// ---- Écouter sur… (Home Assistant / Music Assistant)
+async function openCast() {
+  const c = P.cur;
+  if (!c) return toast("Rien en lecture");
+  if (!S.settings.ha_url || !S.settings.ha_token) {
+    try { S.settings = (await api("state")).settings; } catch (_) {}
+  }
+  if (!S.settings.ha_url || !S.settings.ha_token) {
+    toast("Renseignez Home Assistant dans les réglages"); return openSettings();
+  }
+  sheet(`<h3>Écouter sur…</h3><div class="list cast-list"><div class="spinner"></div></div>`, null);
+  let players;
+  try { players = await api("cast/players"); }
+  catch (e) { $(".cast-list").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  const body = { kind: c.kind === "live" ? "live" : c.kind === "rec" ? "rec" : "url" };
+  if (body.kind === "live") { body.station_id = c.id; const off = P.liveOffset(); if (off > 20) body.at = P.wall(); }
+  else if (body.kind === "rec") body.rec_id = +String(c.key || "").split(":")[1];
+  else body.url = c.url;
+  const list = players.filter((p) => p.state !== "unavailable");
+  $(".cast-list").innerHTML = list.length ? list.map((p) => `<button class="item" data-cast="${esc(p.entity_id)}" style="width:100%;text-align:left">
+      <div class="thumb">${p.music_assistant ? "♫" : "🔈"}</div><div style="min-width:0"><b>${esc(p.name)}</b>
+      <small class="muted" style="display:block">${p.music_assistant ? "Music Assistant" : "Home Assistant"}${p.playing ? " · ♪ " + esc(p.playing) : p.state === "playing" ? " · en lecture" : ""}</small></div></button>`).join("")
+    : '<div class="empty">Aucune enceinte disponible dans Home Assistant.</div>';
+  $(".cast-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-cast]"); if (!b) return;
+    try {
+      const r = await api("cast", { method: "POST", body: { ...body, entity_id: b.dataset.cast } });
+      audio().pause(); closeSheet(); toast(`En lecture sur ${r.player}`);
+    } catch (err) { toast(err.message); }
+  });
+}
+
 // ---- réglages
 async function openSettings(skinsOnly = false) {
   const st = await api("state"); S.settings = st.settings; S.feedToken = st.feed_token;
@@ -836,7 +883,11 @@ async function openSettings(skinsOnly = false) {
       <div class="field" style="flex:1"><label>Garder le tampon après écoute</label><select name="linger_minutes">${opt([5, 20, 60, 180], s.linger_minutes, (x) => human(x * 60))}</select></div></div>
     <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
       <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
-    <div class="field"><label>Adresse de l'app pour le podcast privé (facultatif)</label><input name="base_url" value="${esc(s.base_url || "")}" placeholder="${esc(location.origin)}" inputmode="url"></div>
+    <div class="field"><label>Home Assistant (pour « Écouter sur… » avec Music Assistant)</label>
+      <input name="ha_url" value="${esc(s.ha_url || "")}" placeholder="http://192.168.3.3:8123" inputmode="url">
+      <input name="ha_token" type="password" style="margin-top:8px" placeholder="${s.ha_token ? "Jeton enregistré — coller pour remplacer" : "Jeton d'accès longue durée"}" autocomplete="off">
+      <div class="hint">Dans HA : votre profil › Sécurité › Jetons d'accès longue durée.</div></div>
+    <div class="field"><label>Adresse de l'app vue des enceintes et du podcast (ex. http://192.168.3.91:8790)</label><input name="base_url" value="${esc(s.base_url || "")}" placeholder="${esc(location.origin)}" inputmode="url"></div>
     <div class="row" style="justify-content:space-between;margin-top:6px"><span class="muted" style="font-size:13px">Onderra ${esc(st.version)}</span><button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
   async (act, card) => {
     if (act === "install" && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; closeSheet(); return; }
@@ -844,6 +895,8 @@ async function openSettings(skinsOnly = false) {
     const body = {};
     ["buffer_hours", "demand_minutes", "buffer_kbps", "record_kbps", "preroll_minutes", "linger_minutes"].forEach((k) => body[k] = +card.querySelector(`[name=${k}]`).value);
     body.base_url = card.querySelector("[name=base_url]").value.trim();
+    body.ha_url = card.querySelector("[name=ha_url]").value.trim();
+    const hat = card.querySelector("[name=ha_token]").value.trim(); if (hat) body.ha_token = hat;
     const tok = card.querySelector("[name=radiofrance_token]").value.trim(); if (tok) body.radiofrance_token = tok;
     try { S.settings = await api("settings", { method: "PUT", body }); closeSheet(); toast("Réglages enregistrés"); if (tok) api("guide/refresh", { method: "POST" }).then(() => route()).catch(() => {}); }
     catch (e) { toast(e.message); }
