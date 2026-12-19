@@ -30,11 +30,42 @@ def text_lines(page: str) -> list[str]:
     page = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", page)
     page = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d|a|span|time|section|article|ul)>", "\n", page)
     page = re.sub(r"<[^>]+>", " ", page)
-    out = []
+    raw = []
     for ln in _html.unescape(page).split("\n"):
         ln = re.sub(r"\s+", " ", ln).strip()
         if ln:
-            out.append(ln)
+            raw.append(ln)
+    return merge_times(raw)
+
+
+TIME_RE = re.compile(r"^\d{1,2}\s*[hH:]\s*\d{2}$")
+DASH_RE = re.compile(r"^[-–—à]$")
+
+
+def merge_times(lines: list[str]) -> list[str]:
+    """« 07H00 » « 07H00 » « - » « 10H00 » (heures en éléments séparés) → « 07H00 - 10H00 »."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if TIME_RE.match(ln):
+            j = i
+            while j + 1 < len(lines) and lines[j + 1] == ln:  # étiquette répétée
+                j += 1
+            k = j + 1
+            m = re.match(r"^[-–—à]\s*(\d{1,2}\s*[hH:]\s*\d{2})$", lines[k]) if k < len(lines) else None
+            if m:
+                out.append(f"{ln} - {m.group(1)}")
+                i = k + 1
+                continue
+            if k < len(lines) and DASH_RE.match(lines[k]):
+                k += 1
+            if k < len(lines) and TIME_RE.match(lines[k]) and lines[k] != ln:
+                out.append(f"{ln} - {lines[k]}")
+                i = k + 1
+                continue
+        out.append(ln)
+        i += 1
     return out
 
 
@@ -74,17 +105,19 @@ def parse_day_slots(lines: list[str], tz: ZoneInfo, today: dt.date | None = None
             rest = s.group(5).strip()
             following = []
             j = i + 1
-            while j < len(lines) and len(following) < 3 and not SLOT_RE.match(lines[j]) and not DAY_RE.match(lines[j]):
+            while j < len(lines) and len(following) < 4 and not SLOT_RE.match(lines[j]) and not DAY_RE.match(lines[j]):
                 following.append(lines[j])
                 j += 1
             title = rest or (following.pop(0) if following else "")
             rerun = any(re.search(r"rediffusion", x, re.I) for x in following + [title])
             title = re.sub(r"(?i)\s*[-–(]*\s*rediffusion\s*\)?", "", title).strip()
-            hosts = next((x for x in following if not re.search(r"(?i)rediffusion|écouter|replay|podcast", x)
+            desc = next((re.sub(r"(?i)^au programme( aujourd'hui)?\s*:\s*", "", x) for x in following
+                         if re.match(r"(?i)au programme", x)), None)
+            hosts = next((x for x in following if not re.search(r"(?i)rediffusion|écouter|replay|podcast|^au programme", x)
                           and len(x) < 80), None)
             if title:
                 items.append({"start": start.timestamp(), "end": end.timestamp(), "title": title,
-                              "subtitle": "Rediffusion" if rerun else None, "hosts": hosts, "url": None})
+                              "subtitle": "Rediffusion" if rerun else None, "hosts": hosts, "description": desc, "url": None})
             i = j
             continue
         i += 1
@@ -104,8 +137,9 @@ def fetch(ref: str, tz: ZoneInfo) -> list[dict]:
         with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": UA}) as c:
             for week in (0, 1):
                 r = c.get("https://www.sudradio.fr/programmes", params={"week": week})
-                if r.status_code == 200:
-                    items += parse_day_slots(text_lines(r.text), tz)
+                if r.status_code != 200:
+                    raise RuntimeError(f"sudradio.fr a répondu {r.status_code}")
+                items += parse_day_slots(text_lines(r.text), tz)
         seen = set()
         return [x for x in items if not (x["start"] in seen or seen.add(x["start"]))]
     return []

@@ -236,3 +236,15 @@ def test_webgrid_parser():
     assert [i["title"] for i in items] == ["Le Petit Matin", "Le Grand Matin"]
     assert items[0]["hosts"] == "Frédéric Brindelle"
     assert webgrids.guess("Sud Radio") == "sudradio"
+
+
+def test_webgrid_split_times():
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    from onderra import webgrids
+    html = ('<h2>samedi 19 décembre</h2><div><span>07H00</span><div><span>07H00</span> - <span>10H00</span></div>'
+            '<a href="/p">Le Grand Matin Week-end</a><div>Jean Dupont</div><div>Au programme : un sujet</div></div>'
+            '<div><span>10H00</span><div><span>10H00</span><span>11H00</span></div><a>On parle Auto</a></div>')
+    items = webgrids.parse_day_slots(webgrids.text_lines(html), ZoneInfo("Europe/Paris"), dt.date(2026, 12, 19))
+    assert [(i["title"], i["hosts"]) for i in items] == [("Le Grand Matin Week-end", "Jean Dupont"), ("On parle Auto", None)]
+    assert items[0]["end"] - items[0]["start"] == 3 * 3600
