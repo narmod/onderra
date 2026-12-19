@@ -224,3 +224,15 @@ def test_rflive_parse_and_lineup(client):
     song = rflive.parse({"now": {"firstLine": {"title": "Feeling Good"}, "song": {"title": "Feeling Good",
                                  "interpreters": ["Nina Simone"]}}})
     assert song["now"]["track"]["title"] == "Nina Simone – Feeling Good"
+
+
+def test_webgrid_parser():
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    from onderra import webgrids
+    html = ("<h2>lundi 21 décembre</h2><li>05H00 - 07H00<a>Le Petit Matin</a><p>Frédéric Brindelle</p>"
+            "<li>06H15 - 06H20 <a>Chronique</a></li></li><li>07H00 - 10H00<a>Le Grand Matin</a><p>Laurence Péraud</p></li>")
+    items = webgrids.parse_day_slots(webgrids.text_lines(html), ZoneInfo("Europe/Paris"), dt.date(2026, 12, 19))
+    assert [i["title"] for i in items] == ["Le Petit Matin", "Le Grand Matin"]
+    assert items[0]["hosts"] == "Frédéric Brindelle"
+    assert webgrids.guess("Sud Radio") == "sudradio"

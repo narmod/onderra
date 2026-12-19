@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, APP_NAME, artwork, rflive, sources
+from . import __version__, APP_NAME, artwork, rflive, sources, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -76,6 +76,11 @@ class App:
 
     # tâches de fond : grilles, podcasts, titres en cours
     def start(self) -> None:
+        # radios ajoutées avant qu'un lecteur de grille existe pour elles
+        for st in self.db.q("SELECT id, name FROM stations WHERE guide_provider IS NULL"):
+            ref = webgrids.guess(st["name"])
+            if ref:
+                self.db.x("UPDATE stations SET guide_provider='web', guide_ref=? WHERE id=?", (ref, st["id"]))
         self.tuners.start()
         self.recorder.start()
         threading.Thread(target=self._background, name="background", daemon=True).start()
@@ -265,13 +270,14 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             raise HTTPException(400, "nom et adresse du flux obligatoires")
         sid = st.get("id") or f"custom-{uuid.uuid4().hex[:10]}"
         rf = sources.guess_radiofrance(st["name"])
+        web = None if rf else webgrids.guess(st["name"])
         pos = (db.one("SELECT MAX(position) m FROM stations")["m"] or 0) + 1
         db.x("""INSERT INTO stations(id,name,url,homepage,favicon,country,tags,codec,bitrate,favorite,position,
                 guide_provider,guide_ref,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET favorite=MAX(favorite, excluded.favorite), url=excluded.url""",
              (sid, st["name"].strip(), st["url"].strip(), st.get("homepage"), st.get("favicon"), st.get("country"),
               st.get("tags"), st.get("codec"), st.get("bitrate") or 0, 1 if st.get("favorite", True) else 0, pos,
-              "radiofrance" if rf else None, rf, time.time()))
+              "radiofrance" if rf else "web" if web else None, rf or web, time.time()))
         if not sid.startswith("custom-"):
             threading.Thread(target=sources.directory_click, args=(sid,), daemon=True).start()
         if not st.get("no_artwork"):

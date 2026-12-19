@@ -312,7 +312,7 @@ const P = {
     $(".p-title").textContent = title;
     $(".p-sub").textContent = live ? (show ? c.title : "") : c.sub || "";
     $(".p-track").textContent = live && track ? "♪ " + track : "";
-    $$("[data-act=showstart],[data-act=clip],[data-act=rec],[data-act=live]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
+    $$("[data-act=showstart],[data-act=clip],[data-act=rec],[data-act=live],[data-act=stpage]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
     $("[data-act=speed]").classList.toggle("hidden", live);
     $("[data-act=speed]").textContent = this.speed + "×";
     $("[data-act=showstart]").classList.toggle("hidden", !live || !show || !this.buf?.first || show.start < this.buf.first - 5);
@@ -502,6 +502,7 @@ async function playerAction(act) {
   if (act === "close") return closePlayer();
   if (act === "skins") return openSettings(true);
   if (act === "cast") return openCast();
+  if (act === "stpage") { if (c && P.isLive()) { closePlayer(); location.hash = "#/station/" + encodeURIComponent(c.id); } return; }
   if (act === "play") return P.toggle();
   if (act === "back") return P.jump(-30);
   if (act === "fwd") return P.jump(30);
@@ -547,12 +548,12 @@ let viewTimer = null;
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [name, arg] = h.split("/");
-  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library" }[name] || "listen";
+  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library", station: "guide" }[name] || "listen";
   $$("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
   clearInterval(viewTimer);
   const v = $("#view");
   v.innerHTML = '<div class="spinner"></div>';
-  const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library }[name] || views.listen;
+  const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station }[name] || views.listen;
   fn(v, arg ? decodeURIComponent(arg) : undefined).catch((e) => { v.innerHTML = `<div class="empty"><b>Oups</b>${esc(e.message)}</div>`; });
   window.scrollTo(0, 0);
 }
@@ -565,9 +566,10 @@ function stationCard(st) {
   const rw = st.buffer && st.buffer.first ? now() - st.buffer.first : 0;
   const badge = rw > 120 ? `<span class="badge rw">↺ ${human(rw)}</span>` : st.always_buffer ? '<span class="badge">↺ tampon</span>' : "";
   const line = on ? esc(on.title) : st.now_playing ? "♪ " + esc(st.now_playing.title) : '<span class="muted">En direct</span>';
-  return `<button class="st ${playing ? "playing" : ""}" data-play="${esc(st.id)}">${badge}${logo(st)}
+  return `<div class="st ${playing ? "playing" : ""}" role="button" tabindex="0" data-play="${esc(st.id)}">${badge}${logo(st)}
     <div><div class="name">${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}${esc(st.name)}</div>
-    <div class="show">${line}</div>${st.next_show ? `<div class="next">Ensuite ${hm(st.next_show.start)} · ${esc(st.next_show.title)}</div>` : ""}</div>${bar}</button>`;
+    <div class="show">${line}</div>${st.next_show ? `<div class="next">Ensuite ${hm(st.next_show.start)} · ${esc(st.next_show.title)}</div>` : ""}
+    <a class="st-grid" href="#/station/${encodeURIComponent(st.id)}">Grille ›</a></div>${bar}</div>`;
 }
 
 views.listen = async (v) => {
@@ -662,7 +664,7 @@ function progBtn(it, st, { withStation = false, withDay = false } = {}) {
   const tag = it.kind === "mine" ? (it.record ? '<span class="tag">⏺ auto</span>' : '<span class="tag">★</span>') : "";
   const nl = cls === "now" ? `<i class="now-line" style="width:${((t - it.start) / (it.end - it.start)) * 100}%"></i>` : "";
   const th = it.theme ? `<span class="theme th-${esc(it.theme)}">${esc(it.theme)}</span>` : "";
-  return `<button class="prog ${cls} ${replay ? "replay" : ""}" data-prog='${esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, show_id: it.show_id || null }))}'>
+  return `<button class="prog ${cls} ${replay ? "replay" : ""}" data-prog='${esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, hosts: it.hosts || null, description: it.description || null, image: it.image || null, show_id: it.show_id || null }))}'>
     <span class="t">${withDay ? `<small>${new Date(it.start * 1000).toLocaleDateString("fr-FR", { weekday: "short" })}</small>` : ""}${hm(it.start)}${withStation ? logo(st, "thumb pst") : ""}</span>
     <span class="pt">${it.image ? `<i class="pimg" style="background-image:url('${esc(it.image)}')"></i>` : ""}<b>${esc(it.title)}${tag}</b>${it.subtitle ? `<small>${esc(it.subtitle)}</small>` : ""}${withStation ? `<small class="stn">${esc(st.name)}</small>` : ""}</span>
     <span class="muted dur">${th}${replay ? "↺ " : ""}${human(it.end - it.start)}</span>${nl}</button>`;
@@ -712,7 +714,7 @@ views.guide = async (v) => {
       const empty = !total ? `<div class="empty" style="padding:16px">Pas de grille pour cette radio.
         <div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost small" data-newshow="${esc(st.id)}">${ICON.plus} Ajouter une émission</button>
         <button class="btn ghost small" data-stsettings="${esc(st.id)}">Source de grille</button></div></div>` : "";
-      return `<div class="gst"><div class="gst-head">${logo(st, "thumb")}<b>${esc(st.name)}</b>
+      return `<div class="gst"><div class="gst-head">${logo(st, "thumb")}<b><a href="#/station/${encodeURIComponent(st.id)}">${esc(st.name)} ›</a></b>
         <button class="icon-btn" data-newshow="${esc(st.id)}" aria-label="Ajouter une émission">${ICON.plus}</button>
         <button class="icon-btn" data-stsettings="${esc(st.id)}" aria-label="Réglages de la station">${ICON.gear}</button></div>
         ${list ? `<div class="list">${list}</div>` : empty}</div>`;
@@ -765,25 +767,85 @@ function progSheet(p) {
   const isNow = p.start <= t && p.end > t;
   const future = p.start > t;
   const wd = (new Date(p.start * 1000).getDay() + 6) % 7;
-  sheet(`<h3>${esc(p.title)}</h3><p class="muted" style="margin-top:-6px">${esc(st.name)} · ${dayLabel(p.start)} ${hm(p.start)}–${hm(p.end)}</p>
-    ${p.subtitle ? `<p>${esc(p.subtitle)}</p>` : ""}
+  const mins = Math.round((p.end - p.start) / 60);
+  const mo = Math.round(((p.end - p.start) / 3600) * 29);
+  const recur = (days, label) => `<button class="item" data-sheet-act="rec:${days}">${ICON.rec}<div class="txt"><b>${label}</b><small>${hm(p.start)}, ${human(p.end - p.start)} · ajouté à Mes émissions et au podcast</small></div></button>`;
+  sheet(`${p.image ? `<div class="ps-img" style="background-image:url('${esc(p.image)}')"></div>` : ""}
+    <h3>${esc(p.title)}</h3><p class="muted" style="margin-top:-6px">${esc(st.name)} · ${dayLabel(p.start)} ${hm(p.start)}–${hm(p.end)}</p>
+    ${p.subtitle ? `<p>${esc(p.subtitle)}</p>` : ""}${p.hosts ? `<p class="muted">avec ${esc(p.hosts)}</p>` : ""}
+    ${p.description ? `<p class="muted" style="font-size:14px">${esc(p.description)}</p>` : ""}
     <div class="list" style="margin:16px 0">
       ${isNow ? `<button class="item" data-sheet-act="live">${ICON.play}<div class="txt"><b>Écouter en direct</b></div></button>` : ""}
       ${inBuf ? `<button class="item" data-sheet-act="fromstart">⤺<div class="txt"><b>Écouter depuis le début</b><small>Dans le tampon depuis ${hm(first)}</small></div></button>` : ""}
-      ${future || isNow ? `<button class="item" data-sheet-act="record">${ICON.rec}<div class="txt"><b>${isNow ? "Enregistrer (depuis le tampon)" : "Enregistrer cette diffusion"}</b><small>AAC compact, environ ${Math.round(((p.end - p.start) / 3600) * 29)} Mo</small></div></button>` : ""}
+      ${future || isNow ? `<button class="item" data-sheet-act="record">${ICON.rec}<div class="txt"><b>Enregistrer cette fois-ci</b><small>${isNow ? "Depuis le tampon, jusqu'à " + hm(p.end) : dayLabel(p.start) + " à " + hm(p.start)} · environ ${mo} Mo</small></div></button>` : ""}
       ${!future && !isNow && inBuf ? `<button class="item" data-sheet-act="record">${ICON.rec}<div class="txt"><b>Garder cette émission</b><small>Extraite du tampon</small></div></button>` : ""}
-      <button class="item" data-sheet-act="weekly">${ICON.starFill}<div class="txt"><b>Mon émission préférée</b><small>Préchargée chaque ${DAYS[wd].toLowerCase()}. à ${hm(p.start)}, enregistrement possible</small></div></button>
+    </div>
+    <h4 class="sh-k">Enregistrer à chaque fois</h4>
+    <div class="list" style="margin:8px 0 16px">
+      ${recur(String(wd), `Chaque ${["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"][wd]}`)}
+      ${wd < 5 ? recur("01234", "Du lundi au vendredi") : recur("56", "Le week-end")}
+      ${recur("0123456", "Tous les jours")}
+      <button class="item" data-sheet-act="weekly">${ICON.starFill}<div class="txt"><b>Autre rythme ou simple rappel…</b><small>Choisir les jours, précharger sans enregistrer</small></div></button>
     </div>`, async (act) => {
-    if (act === "live") { closeSheet(); P.playStation(st, { open: true }); }
+    if (act === "live") { closeSheet(); P.playStation(st, { open: true, fresh: true }); }
     if (act === "fromstart") { closeSheet(); P.playStation(st, { at: p.start + 2, open: true }); }
     if (act === "record") {
       const start = isNow && first ? Math.max(first, p.start) : p.start;
       try { await api("recordings", { method: "POST", body: { station_id: st.id, start, end: p.end, title: p.title } }); toast(future ? "Enregistrement programmé" : isNow ? "Enregistrement en cours" : "Émission gardée"); closeSheet(); }
       catch (e) { toast(e.message); }
     }
-    if (act === "weekly") showForm({ station_id: st.id, title: p.title, days: String(wd), start: hm(p.start), duration: Math.round((p.end - p.start) / 60), favorite: 1, record: 0, keep: 10 });
+    if (act.startsWith("rec:")) {
+      const days = act.slice(4);
+      try {
+        await api("shows", { method: "POST", body: { station_id: st.id, title: p.title, days, start: hm(p.start), duration: mins, favorite: 1, record: 1, keep: 10 } });
+        if (isNow) await api("recordings", { method: "POST", body: { station_id: st.id, start: first ? Math.max(first, p.start) : t, end: p.end, title: p.title } }).catch(() => {});
+        closeSheet(); toast(`« ${p.title} » sera enregistrée à chaque diffusion`); route();
+      } catch (e) { toast(e.message); }
+    }
+    if (act === "weekly") showForm({ station_id: st.id, title: p.title, days: String(wd), start: hm(p.start), duration: mins, favorite: 1, record: 1, keep: 10 });
   });
 }
+
+// ---- page d'une radio : toute sa grille
+let stDay = 0;
+views.station = async (v, id) => {
+  const stations = await api("stations?all=1").catch(() => api("stations"));
+  S.stations = stations;
+  const st = stations.find((s) => s.id === id);
+  if (!st) { v.innerHTML = '<div class="empty"><b>Radio introuvable</b></div>'; return; }
+  const d = new Date(new Date().toDateString()); d.setDate(d.getDate() + stDay);
+  const [g, shows] = await Promise.all([api(`guide?station=${encodeURIComponent(id)}&day=${isoDate(d)}`), api("shows").catch(() => [])]);
+  const items = (g.stations[0] || { items: [] }).items;
+  const mine = shows.filter((x) => x.station_id === id);
+  const t = now();
+  const chips = [-1, 0, 1, 2, 3, 4, 5, 6].map((i) => {
+    const x = new Date(); x.setDate(x.getDate() + i);
+    const label = i === -1 ? "Hier" : i === 0 ? "Aujourd'hui" : i === 1 ? "Demain" : x.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
+    return `<button class="chip ${i === stDay ? "on" : ""}" data-stday="${i}">${label}</button>`;
+  }).join("");
+  const on = st.on_air;
+  const recTitles = new Set(mine.filter((x) => x.record).map((x) => x.title.toLowerCase()));
+  const list = items.map((it) => {
+    const b = progBtn(it, st);
+    return recTitles.has(it.title.toLowerCase()) ? b.replace('<span class="muted dur">', '<span class="muted dur"><span class="tag">⏺ auto</span>') : b;
+  }).join("");
+  const rf = st.guide_provider === "radiofrance";
+  const noGrid = !items.filter((x) => x.kind !== "mine").length;
+  const why = rf && !S.settings.radiofrance_token
+    ? `Radio France publie la grille complète, mais il faut une clé gratuite : crée-la sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" class="link">developers.radiofrance.fr</a>, puis colle-la dans les réglages (⚙︎).`
+    : st.guide_provider ? "La grille de cette radio n'a pas pu être lue pour ce jour."
+    : "Cette radio ne publie pas sa grille dans un format lisible. Ajoute les émissions qui t'intéressent : elles seront préchargées et enregistrées si tu veux.";
+  v.innerHTML = `<div class="sthead">${logo(st, "logo")}<div style="min-width:0;flex:1"><h2>${esc(st.name)}</h2>
+      <p class="muted">${on ? `En ce moment : <b>${esc(on.title)}</b>${on.hosts ? " · " + esc(on.hosts) : ""}` : "En direct"}</p>
+      <div class="row"><button class="btn small" data-play="${esc(st.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
+      <button class="btn ghost small" data-newshow="${esc(st.id)}">${ICON.plus} Ajouter une émission</button>
+      <button class="icon-btn" data-stsettings="${esc(st.id)}" aria-label="Réglages de la radio">${ICON.gear}</button></div></div></div>
+    <div class="days"><div class="chips">${chips}</div></div>
+    ${noGrid ? `<div class="empty" style="padding:16px;text-align:left">${why}</div>` : ""}
+    ${list ? `<div class="list">${list}</div>` : ""}
+    ${mine.length ? `<section class="section"><div class="section-head"><h2>Mes émissions sur ${esc(st.name)}</h2></div><div class="list">${mine.map((x) => `<button class="item" data-editshow="${x.id}"><div class="txt"><b>${esc(x.title)}</b><small>${x.days.split("").map((k) => DAYS[+k]).join(", ")} · ${esc(x.start)} · ${x.duration} min${x.record ? " · ⏺ enregistrée" : ""}</small></div></button>`).join("")}</div></section>` : ""}`;
+  const n = $(".prog.now", v); if (n && stDay === 0) setTimeout(() => n.scrollIntoView({ block: "center" }), 50);
+};
 
 function showForm(sh) {
   const stations = S.stations;
@@ -1108,8 +1170,11 @@ function bind() {
   $("#view").addEventListener("click", async (e) => {
     const t = e.target;
     let b;
+    if (t.closest("a[href]")) return;
     if ((b = t.closest("[data-play]"))) { const st = S.stations.find((s) => s.id === b.dataset.play); if (st) { if (P.cur?.id === st.id) { P.toggle(); openPlayer(); } else P.playStation(st, { open: true }); } return; }
     if ((b = t.closest("[data-play-at]"))) { const st = S.stations.find((s) => s.id === b.dataset.playAt); if (st) P.playStation(st, { at: +b.dataset.at + 2, open: true }); return; }
+    if ((b = t.closest("[data-stday]"))) { stDay = +b.dataset.stday; route(); return; }
+    if ((b = t.closest("[data-editshow]"))) { const all = await api("shows"); const sh = all.find((x) => x.id === +b.dataset.editshow); if (sh) showForm(sh); return; }
     if ((b = t.closest("[data-gview]"))) { GF.view = b.dataset.gview; saveGF(); route(); return; }
     if ((b = t.closest("[data-gshift]"))) { guideShift(+b.dataset.gshift); return; }
     if ((b = t.closest("[data-gtoday]"))) { GF.date = null; route(); return; }

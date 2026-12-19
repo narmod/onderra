@@ -249,6 +249,13 @@ def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
         if not token or not ref:
             return 0
         items = fetch_radiofrance(token, ref, start, end)
+    elif prov == "web" and ref:
+        from zoneinfo import ZoneInfo
+        from . import webgrids
+        items = webgrids.fetch(ref, ZoneInfo(settings.get("timezone") or "Europe/Paris"))
+        if items:
+            start = min(start, min(i["start"] for i in items))
+            end = max(end, max(i["end"] for i in items))
     elif prov == "spi" and ref:
         items = []
         for day in range(-1, days):
@@ -262,8 +269,12 @@ def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
     else:
         return 0
     db.x("DELETE FROM guide WHERE station_id=? AND start>=? AND start<?", (station["id"], start, end))
-    db.many("INSERT OR REPLACE INTO guide(station_id,start,end,title,subtitle,url,source) VALUES(?,?,?,?,?,?,?)",
-            [(station["id"], i["start"], i["end"], i["title"], i.get("subtitle"), i.get("url"), prov) for i in items])
+    if not items:
+        return 0
+    db.many("INSERT OR REPLACE INTO guide(station_id,start,end,title,subtitle,url,image,description,hosts,source) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            [(station["id"], i["start"], i["end"], i["title"], i.get("subtitle"), i.get("url"), i.get("image"),
+              i.get("description"), i.get("hosts"), prov) for i in items])
     return len(items)
 
 
