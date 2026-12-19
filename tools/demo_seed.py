@@ -45,8 +45,8 @@ for sid, items in grids.items():
     for title, sub, start, length in items + cur:
         s = midnight + start * 3600
         db.execute("INSERT OR REPLACE INTO guide VALUES(?,?,?,?,?,?,?,?)", (sid, s, s + length * 3600, title, sub, None, None, "demo"))
-db.execute("INSERT OR REPLACE INTO nowplaying VALUES(?,?,?)", ("demo-fip", now - 60, "Nina Simone – Feeling Good"))
-db.execute("INSERT OR REPLACE INTO nowplaying VALUES(?,?,?)", ("demo-tsf", now - 60, "Chet Baker – Almost Blue"))
+db.execute("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", ("demo-fip", now - 60, "Nina Simone – Feeling Good"))
+db.execute("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", ("demo-tsf", now - 60, "Chet Baker – Almost Blue"))
 db.execute("INSERT INTO podcasts(id,feed_url,title,author,image) VALUES(1,'https://exemple/rss','Les Pieds sur terre','France Culture',NULL)")
 for i, t in enumerate(["Voisins de palier", "Le dernier bal", "La maison du bout du monde"]):
     db.execute("INSERT INTO episodes VALUES(1,?,?,?,?,?,?,NULL)", (f"g{i}", t, now - i * 86400, "https://exemple/a.mp3", 1680, ""))

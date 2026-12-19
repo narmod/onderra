@@ -92,7 +92,7 @@ const S = { settings: {}, stations: [], feedToken: "", installEvt: null };
 const audio = () => $("#audio");
 const P = {
   cur: null, hls: null, mode: null, buf: null, bufAt: 0, loading: false, speed: 1,
-  sleepAt: 0, lastSave: 0, history: { shows: [], tracks: [] }, dragging: null,
+  sleepAt: 0, lastSave: 0, history: { shows: [], tracks: [] }, dragging: null, left: {}, zapHtml: "",
 
   isLive() { return this.cur && this.cur.kind === "live"; },
   seekStart() { const a = audio(); return a.seekable.length ? a.seekable.start(0) : 0; },
@@ -107,7 +107,14 @@ const P = {
     return this.buf.first + (a.currentTime - this.seekStart());
   },
 
-  async playStation(st, { at = null, open = false } = {}) {
+  async playStation(st, { at = null, open = false, fresh = false } = {}) {
+    // zapping : on note où l'on quitte la radio en cours, pour y revenir au même endroit
+    if (this.isLive() && this.cur.id !== st.id) this.left[this.cur.id] = { wall: this.wall(), at: now(), station: this.cur.station };
+    const back = this.left[st.id];
+    const lingerS = (+S.settings.linger_minutes || 10) * 60;
+    if (at == null && !fresh && back && now() - back.at < lingerS && now() - back.wall > 20) at = back.wall;
+    const resumed = at != null && back && at === back.wall;
+    delete this.left[st.id];
     this.stop(false);
     this.cur = { kind: "live", station: st, title: st.name, art: st.art || st.logo || st.favicon, id: st.id };
     this.render(); if (open) openPlayer();
@@ -116,7 +123,7 @@ const P = {
     catch (e) { toast(e.message); }
     const ready = await this.waitBuffer(at ? 25 : 2.5);
     if (this.cur?.id !== st.id) return;
-    if (ready) this.loadHls(at);
+    if (ready) { this.loadHls(at); if (resumed) toast(`Reprise là où vous l'aviez quittée (${hm(at)}) · DIRECT pour le direct`); }
     else if (at) { toast("Ce moment n'est pas dans le tampon"); this.loadDirect(); }
     else this.loadDirect();
     this.loadHistory();
@@ -311,6 +318,7 @@ const P = {
     $("[data-act=showstart]").classList.toggle("hidden", !live || !show || !this.buf?.first || show.start < this.buf.first - 5);
     $("[data-act=sleep]").textContent = this.sleepAt ? `☾ ${Math.ceil((this.sleepAt - now()) / 60)} min` : "☾ Minuterie";
     $(".live-btn").classList.toggle("on", live && this.liveOffset() <= 20);
+    this.renderZap();
     this.renderTimeline();
     updateStage();
     if ("mediaSession" in navigator) {
@@ -328,6 +336,22 @@ const P = {
       return { start, end, pos: this.wall() || end };
     }
     return { start: 0, end: a.duration && isFinite(a.duration) ? a.duration : 0, pos: a.currentTime };
+  },
+  zapList() {
+    const lingerS = (+S.settings.linger_minutes || 10) * 60;
+    for (const [id, l] of Object.entries(this.left)) if (now() - l.at > lingerS) delete this.left[id];
+    return Object.entries(this.left).sort((a, b) => b[1].at - a[1].at);
+  },
+  renderZap() {
+    const z = this.zapList();
+    const html = z.map(([id, l]) => `<button class="zap" data-zap="${esc(id)}">${logo(l.station, "zl")}<span><b>${esc(l.station.name)}</b>
+      <small>quittée à ${hm(l.at)} · reprise à ${hm(l.wall)}</small></span></button>`).join("");
+    if (html === this.zapHtml) return;
+    this.zapHtml = html;
+    const box = $("#zap"); if (!box) return;
+    box.innerHTML = html ? `<div class="zap-h">Zapping — en mémoire ${S.settings.linger_minutes || 10} min</div><div class="zaps">${html}</div>` : "";
+    $("#mini").dataset.zap = z.length ? z[0][0] : "";
+    $(".mini-zap").classList.toggle("hidden", !z.length);
   },
   renderTimeline() {
     const r = this.range(), span = Math.max(1, r.end - r.start);
@@ -555,43 +579,148 @@ views.listen = async (v) => {
 };
 
 // ---- grilles
-let guideDay = 0;
-views.guide = async (v) => {
-  const d = new Date(); d.setDate(d.getDate() + guideDay);
-  const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const [g, stations] = await Promise.all([api("guide?day=" + iso), api("stations")]);
-  S.stations = stations;
-  const chips = [-1, 0, 1, 2, 3, 4, 5, 6].map((i) => {
-    const x = new Date(); x.setDate(x.getDate() + i);
-    const label = i === -1 ? "Hier" : i === 0 ? "Aujourd'hui" : i === 1 ? "Demain" : x.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
-    return `<button class="chip ${i === guideDay ? "on" : ""}" data-day="${i}">${label}</button>`;
-  }).join("");
+// ---- grille : vues jour / semaine / mois, filtres radios, thèmes, statut, recherche
+const THEMES = ["Info", "Musique", "Culture", "Société", "Sport", "Humour", "Sciences", "Jeunesse"];
+const GF = Object.assign({ view: "day", date: null, stations: [], themes: [], status: "all", sort: "station", q: "" },
+  JSON.parse(localStorage.getItem("guideF") || "{}"));
+GF.date = null; // on revient toujours sur aujourd'hui
+const saveGF = () => localStorage.setItem("guideF", JSON.stringify({ ...GF, date: null, q: "" }));
+const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fromIso = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+function guideAnchor() { return GF.date ? fromIso(GF.date) : new Date(new Date().toDateString()); }
+function guideRange() {
+  const d = guideAnchor();
+  if (GF.view === "week") { const m = new Date(d); m.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return { from: m, days: 7 }; }
+  if (GF.view === "month") {
+    const f = new Date(d.getFullYear(), d.getMonth(), 1);
+    return { from: f, days: new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate() };
+  }
+  return { from: d, days: 1 };
+}
+function guideShift(n) {
+  const d = guideAnchor();
+  if (GF.view === "week") d.setDate(d.getDate() + 7 * n);
+  else if (GF.view === "month") { d.setDate(1); d.setMonth(d.getMonth() + n); }
+  else d.setDate(d.getDate() + n);
+  GF.date = isoDate(d); route();
+}
+function guideLabel(r) {
+  const f = r.from;
+  if (GF.view === "month") return f.toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
+  if (GF.view === "week") { const e = new Date(f); e.setDate(f.getDate() + 6); return `${f.getDate()} ${f.getMonth() !== e.getMonth() ? f.toLocaleDateString("fr-FR", { month: "short" }) : ""} – ${e.getDate()} ${e.toLocaleDateString("fr-FR", { month: "short" })}`; }
+  const lbl = dayLabel(f.getTime() / 1000 + 43200);
+  return lbl.charAt(0).toUpperCase() + lbl.slice(1);
+}
+function itemMatches(it, st) {
   const t = now();
-  const blocks = g.stations.map((gs) => {
+  if (GF.themes.length && !GF.themes.includes(it.theme)) return false;
+  if (GF.status === "now" && !(it.start <= t && it.end > t)) return false;
+  if (GF.status === "upcoming" && it.start <= t) return false;
+  if (GF.status === "mine" && it.kind !== "mine" && !it.favorite) return false;
+  if (GF.status === "replay") { const f = st.buffer && st.buffer.first; if (!(it.end < t && f && it.start >= f - 60)) return false; }
+  if (GF.q) { const q = GF.q.toLowerCase(); if (!`${it.title} ${it.subtitle || ""}`.toLowerCase().includes(q)) return false; }
+  return true;
+}
+function progBtn(it, st, { withStation = false, withDay = false } = {}) {
+  const t = now(), first = st.buffer && st.buffer.first;
+  const cls = it.end < t ? "past" : it.start <= t ? "now" : "";
+  const replay = it.end < t && first && it.start >= first - 60;
+  const tag = it.kind === "mine" ? (it.record ? '<span class="tag">⏺ auto</span>' : '<span class="tag">★</span>') : "";
+  const nl = cls === "now" ? `<i class="now-line" style="width:${((t - it.start) / (it.end - it.start)) * 100}%"></i>` : "";
+  const th = it.theme ? `<span class="theme th-${esc(it.theme)}">${esc(it.theme)}</span>` : "";
+  return `<button class="prog ${cls} ${replay ? "replay" : ""}" data-prog='${esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, show_id: it.show_id || null }))}'>
+    <span class="t">${withDay ? `<small>${new Date(it.start * 1000).toLocaleDateString("fr-FR", { weekday: "short" })}</small>` : ""}${hm(it.start)}${withStation ? logo(st, "thumb pst") : ""}</span>
+    <span class="pt">${it.image ? `<i class="pimg" style="background-image:url('${esc(it.image)}')"></i>` : ""}<b>${esc(it.title)}${tag}</b>${it.subtitle ? `<small>${esc(it.subtitle)}</small>` : ""}${withStation ? `<small class="stn">${esc(st.name)}</small>` : ""}</span>
+    <span class="muted dur">${th}${replay ? "↺ " : ""}${human(it.end - it.start)}</span>${nl}</button>`;
+}
+
+views.guide = async (v) => {
+  const stations = await api("stations");
+  S.stations = stations;
+  const favs = stations.filter((s) => s.favorite);
+  GF.stations = GF.stations.filter((id) => favs.some((s) => s.id === id));
+  const r = guideRange();
+  const sel = GF.stations.length ? GF.stations : favs.map((s) => s.id);
+  const g = sel.length ? await api(`guide?day=${isoDate(r.from)}&days=${r.days}&stations=${encodeURIComponent(sel.join(","))}`) : { stations: [] };
+  const t = now();
+  const all = []; // [it, st]
+  const per = g.stations.map((gs) => {
     const st = stations.find((s) => s.id === gs.station.id) || gs.station;
-    const first = st.buffer && st.buffer.first;
-    const items = gs.items.map((it) => {
-      const cls = it.end < t ? "past" : it.start <= t ? "now" : "";
-      const replay = it.end < t && first && it.start >= first - 60;
-      const tag = it.kind === "mine" ? (it.record ? '<span class="tag">⏺ auto</span>' : '<span class="tag">★</span>') : "";
-      const nl = cls === "now" ? `<i class="now-line" style="width:${((t - it.start) / (it.end - it.start)) * 100}%"></i>` : "";
-      return `<button class="prog ${cls} ${replay ? "replay" : ""}" data-prog='${esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, show_id: it.show_id || null }))}'>
-        <span class="t">${hm(it.start)}</span><span class="pt">${it.image ? `<i class="pimg" style="background-image:url('${esc(it.image)}')"></i>` : ""}<b>${esc(it.title)}${tag}</b>${it.subtitle ? `<small>${esc(it.subtitle)}</small>` : ""}</span>
-        <span class="muted" style="font-size:12px">${replay ? "↺" : ""}${human(it.end - it.start)}</span>${nl}</button>`;
+    const items = gs.items.filter((it) => itemMatches(it, st));
+    items.forEach((it) => all.push([it, st]));
+    return { st, items, total: gs.items.length };
+  });
+  all.sort((a, b) => a[0].start - b[0].start || a[1].name.localeCompare(b[1].name));
+  const filtered = GF.themes.length || GF.status !== "all" || GF.q;
+
+  const seg = [["day", "Jour"], ["week", "Semaine"], ["month", "Mois"]].map(([k, l]) => `<button class="${GF.view === k ? "on" : ""}" data-gview="${k}">${l}</button>`).join("");
+  const stChips = `<button class="chip ${GF.stations.length ? "" : "on"}" data-gst="">Toutes</button>` +
+    favs.map((s) => `<button class="chip stchip ${GF.stations.includes(s.id) ? "on" : ""}" data-gst="${esc(s.id)}">${logo(s, "cl")}${esc(s.name)}</button>`).join("");
+  const thChips = `<button class="chip ${GF.themes.length ? "" : "on"}" data-gth="">Tous thèmes</button>` +
+    THEMES.map((k) => `<button class="chip ${GF.themes.includes(k) ? "on" : ""}" data-gth="${k}">${k}</button>`).join("");
+  const statusOpts = [["all", "Tout"], ["now", "En ce moment"], ["upcoming", "À venir"], ["mine", "Mes émissions"], ["replay", "Réécoutables"]];
+  const head = `<div class="days gbar">
+    <div class="row gtop"><div class="seg">${seg}</div>
+      <div class="gnav"><button class="icon-btn" data-gshift="-1" aria-label="Précédent">‹</button><button class="glabel" data-gtoday>${esc(guideLabel(r))}</button><button class="icon-btn" data-gshift="1" aria-label="Suivant">›</button></div></div>
+    <div class="chips">${stChips}</div>
+    <div class="chips">${thChips}</div>
+    <div class="row gtools"><select data-gstatus>${statusOpts.map(([k, l]) => `<option value="${k}" ${GF.status === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+      ${GF.view === "day" ? `<select data-gsort><option value="station" ${GF.sort === "station" ? "selected" : ""}>Par radio</option><option value="time" ${GF.sort === "time" ? "selected" : ""}>Par heure</option></select>` : ""}
+      <input type="search" data-gq placeholder="Rechercher une émission" value="${esc(GF.q)}">
+      ${filtered ? `<button class="link" data-greset>Effacer les filtres</button>` : ""}</div></div>`;
+
+  let body = "";
+  if (!favs.length) body = `<div class="empty"><b>Aucune radio favorite</b>Ajoutez des radios en favori pour voir leurs grilles.</div>`;
+  else if (GF.view === "day" && GF.sort === "station") {
+    body = per.map(({ st, items, total }) => {
+      if (!items.length && filtered) return "";
+      const list = items.map((it) => progBtn(it, st)).join("");
+      const empty = !total ? `<div class="empty" style="padding:16px">Pas de grille pour cette radio.
+        <div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost small" data-newshow="${esc(st.id)}">${ICON.plus} Ajouter une émission</button>
+        <button class="btn ghost small" data-stsettings="${esc(st.id)}">Source de grille</button></div></div>` : "";
+      return `<div class="gst"><div class="gst-head">${logo(st, "thumb")}<b>${esc(st.name)}</b>
+        <button class="icon-btn" data-newshow="${esc(st.id)}" aria-label="Ajouter une émission">${ICON.plus}</button>
+        <button class="icon-btn" data-stsettings="${esc(st.id)}" aria-label="Réglages de la station">${ICON.gear}</button></div>
+        ${list ? `<div class="list">${list}</div>` : empty}</div>`;
     }).join("");
-    const empty = !gs.items.length ? `<div class="empty" style="padding:16px">Pas de grille pour cette radio.
-      <div class="row" style="justify-content:center;margin-top:10px"><button class="btn ghost small" data-newshow="${esc(st.id)}">${ICON.plus} Ajouter une émission</button>
-      <button class="btn ghost small" data-stsettings="${esc(st.id)}">Source de grille</button></div></div>` : "";
-    return `<div class="gst"><div class="gst-head">${logo(st, "thumb")}<b>${esc(st.name)}</b>
-      <button class="icon-btn" data-newshow="${esc(st.id)}" aria-label="Ajouter une émission">${ICON.plus}</button>
-      <button class="icon-btn" data-stsettings="${esc(st.id)}" aria-label="Réglages de la station">${ICON.gear}</button></div>
-      ${items ? `<div class="list">${items}</div>` : empty}</div>`;
-  }).join("");
-  v.innerHTML = `<div class="days"><div class="chips">${chips}</div></div>
-    ${blocks || `<div class="empty"><b>Aucune radio</b>Ajoutez des radios en favori pour voir leurs grilles.</div>`}
+  } else if (GF.view === "day") {
+    body = all.length ? `<div class="list">${all.map(([it, st]) => progBtn(it, st, { withStation: true })).join("")}</div>` : "";
+  } else if (GF.view === "week") {
+    const cols = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(r.from); d.setDate(d.getDate() + i);
+      const a = d.getTime() / 1000, b = a + 86400;
+      const its = all.filter(([it]) => it.start >= a && it.start < b);
+      const today = isoDate(d) === isoDate(new Date());
+      cols.push(`<div class="wday ${today ? "today" : ""}"><button class="wh" data-gopen="${isoDate(d)}">${d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric" })}</button>
+        ${its.length ? `<div class="list">${its.map(([it, st]) => progBtn(it, st, { withStation: sel.length > 1 })).join("")}</div>` : '<div class="muted wnone">Rien de prévu</div>'}</div>`);
+    }
+    body = `<div class="week">${cols.join("")}</div>`;
+  } else {
+    const lead = (r.from.getDay() + 6) % 7;
+    const cells = DAYS.map((d) => `<div class="mh">${d}</div>`);
+    for (let i = 0; i < lead; i++) cells.push('<div class="mc out"></div>');
+    for (let i = 0; i < r.days; i++) {
+      const d = new Date(r.from); d.setDate(i + 1);
+      const a = d.getTime() / 1000, b = a + 86400;
+      const its = all.filter(([it]) => it.start >= a && it.start < b);
+      const pick = filtered ? its : its.filter(([it]) => it.kind === "mine" || it.favorite);
+      const today = isoDate(d) === isoDate(new Date());
+      cells.push(`<button class="mc ${today ? "today" : ""} ${b < t ? "past" : ""}" data-gopen="${isoDate(d)}"><b>${i + 1}</b>
+        ${pick.slice(0, 3).map(([it, st]) => `<span class="mi"><em>${hm(it.start)}</em> ${esc(it.title)}</span>`).join("")}
+        ${pick.length > 3 ? `<span class="mi more">+${pick.length - 3}</span>` : !pick.length && its.length ? `<span class="mi more">${its.length} émissions</span>` : ""}</button>`);
+    }
+    body = `<div class="month">${cells.join("")}</div>
+      <p class="muted" style="font-size:13px">${filtered ? "Émissions correspondant aux filtres." : "Vos émissions préférées ; utilisez un thème ou la recherche pour en voir d'autres."} Les grilles des radios ne sont publiées que quelques jours à l'avance.</p>`;
+  }
+  if (favs.length && !body.replace(/<[^>]+>/g, "").trim() && GF.view !== "month") body = `<div class="empty"><b>Rien ne correspond</b>Changez les filtres ou la période.</div>`;
+  v.innerHTML = `${head}${body}
     <p class="muted" style="font-size:13px;margin-top:20px">Grilles automatiques : Radio France (clé gratuite dans les réglages) et radios publiant une grille RadioDNS. Pour les autres, ajoutez vos émissions : elles seront préchargées, et enregistrées si vous le souhaitez.</p>`;
-  // faire défiler jusqu'à l'émission en cours
-  const n = $(".prog.now", v); if (n && guideDay === 0) setTimeout(() => n.scrollIntoView({ block: "center" }), 50);
+  const q = $("[data-gq]", v);
+  q.addEventListener("change", () => { GF.q = q.value.trim(); route(); });
+  $("[data-gstatus]", v).addEventListener("change", (e) => { GF.status = e.target.value; saveGF(); route(); });
+  const so = $("[data-gsort]", v); if (so) so.addEventListener("change", (e) => { GF.sort = e.target.value; saveGF(); route(); });
+  const n = $(".prog.now", v); if (n && GF.view === "day" && !GF.date) setTimeout(() => n.scrollIntoView({ block: "center" }), 50);
 };
 
 function progSheet(p) {
@@ -880,7 +1009,7 @@ async function openSettings(skinsOnly = false) {
     <div class="row"><div class="field" style="flex:1"><label>Qualité du tampon</label><select name="buffer_kbps">${opt([64, 96, 128, 160], s.buffer_kbps, (x) => x + " kbit/s")}</select></div>
       <div class="field" style="flex:1"><label>Qualité des enregistrements</label><select name="record_kbps">${opt([48, 64, 96, 128], s.record_kbps, (x) => `${x} kbit/s (${Math.round(x * 0.45)} Mo/h)`)}</select></div></div>
     <div class="row"><div class="field" style="flex:1"><label>Préchargement</label><select name="preroll_minutes">${opt([2, 5, 10, 15, 30], s.preroll_minutes, (x) => x + " min avant")}</select></div>
-      <div class="field" style="flex:1"><label>Garder le tampon après écoute</label><select name="linger_minutes">${opt([5, 20, 60, 180], s.linger_minutes, (x) => human(x * 60))}</select></div></div>
+      <div class="field" style="flex:1"><label>Garder une radio quittée (zapping)</label><select name="linger_minutes">${opt([5, 10, 20, 60, 180], s.linger_minutes, (x) => human(x * 60))}</select></div></div>
     <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
       <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
     <div class="field"><label>Home Assistant (pour « Écouter sur… » avec Music Assistant)</label>
@@ -919,8 +1048,16 @@ function closeSheet() { const el = $("#sheet"); el.classList.remove("open"); el.
 function bind() {
   window.addEventListener("hashchange", route);
   $("#btn-settings").addEventListener("click", () => openSettings());
-  $("#mini").addEventListener("click", (e) => { if (e.target.closest(".mini-play")) { e.stopPropagation(); P.toggle(); return; } openPlayer(); });
-  $("#player").addEventListener("click", (e) => { const b = e.target.closest("[data-act]"); if (b) playerAction(b.dataset.act); });
+  $("#mini").addEventListener("click", (e) => {
+    if (e.target.closest(".mini-play")) { e.stopPropagation(); P.toggle(); return; }
+    if (e.target.closest(".mini-zap")) { e.stopPropagation(); const id = $("#mini").dataset.zap, l = P.left[id]; if (l) P.playStation(S.stations.find((s) => s.id === id) || l.station); return; }
+    openPlayer();
+  });
+  $("#player").addEventListener("click", (e) => {
+    const z = e.target.closest("[data-zap]");
+    if (z) { const l = P.left[z.dataset.zap]; if (l) P.playStation(S.stations.find((s) => s.id === z.dataset.zap) || l.station); return; }
+    const b = e.target.closest("[data-act]"); if (b) playerAction(b.dataset.act);
+  });
   $("#sheet").addEventListener("click", (e) => {
     if (e.target.id === "sheet") return closeSheet();
     const b = e.target.closest("[data-sheet-act]"); if (b && sheetHandler) sheetHandler(b.dataset.sheetAct, $(".sheet-card"));
@@ -935,7 +1072,13 @@ function bind() {
     let b;
     if ((b = t.closest("[data-play]"))) { const st = S.stations.find((s) => s.id === b.dataset.play); if (st) { if (P.cur?.id === st.id) { P.toggle(); openPlayer(); } else P.playStation(st, { open: true }); } return; }
     if ((b = t.closest("[data-play-at]"))) { const st = S.stations.find((s) => s.id === b.dataset.playAt); if (st) P.playStation(st, { at: +b.dataset.at + 2, open: true }); return; }
-    if ((b = t.closest("[data-day]"))) { guideDay = +b.dataset.day; route(); return; }
+    if ((b = t.closest("[data-gview]"))) { GF.view = b.dataset.gview; saveGF(); route(); return; }
+    if ((b = t.closest("[data-gshift]"))) { guideShift(+b.dataset.gshift); return; }
+    if ((b = t.closest("[data-gtoday]"))) { GF.date = null; route(); return; }
+    if ((b = t.closest("[data-gopen]"))) { GF.view = "day"; GF.date = b.dataset.gopen; saveGF(); route(); return; }
+    if ((b = t.closest("[data-gst]"))) { const id = b.dataset.gst; GF.stations = !id ? [] : GF.stations.includes(id) ? GF.stations.filter((x) => x !== id) : [...GF.stations, id]; saveGF(); route(); return; }
+    if ((b = t.closest("[data-gth]"))) { const k = b.dataset.gth; GF.themes = !k ? [] : GF.themes.includes(k) ? GF.themes.filter((x) => x !== k) : [...GF.themes, k]; saveGF(); route(); return; }
+    if ((b = t.closest("[data-greset]"))) { GF.themes = []; GF.status = "all"; GF.q = ""; saveGF(); route(); return; }
     if ((b = t.closest("[data-prog]"))) { progSheet(JSON.parse(b.dataset.prog)); return; }
     if ((b = t.closest("[data-newshow]"))) { showForm({ station_id: b.dataset.newshow || (S.stations[0] && S.stations[0].id), days: "01234", start: "08:00", duration: 60, favorite: 1, keep: 10 }); return; }
     if ((b = t.closest("[data-stsettings]"))) { stationSettings(b.dataset.stsettings); return; }

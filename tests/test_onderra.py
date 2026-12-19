@@ -183,3 +183,18 @@ def test_cast_music_assistant(client, monkeypatch):
     assert s["ha_token"] is True
     m3u = client.get("/stations.m3u").text
     assert "custom-c/stream.ts" in m3u
+
+
+def test_guide_multi_days_and_themes(client):
+    from onderra.themes import theme_of
+    assert theme_of("Le journal de 8h", None) == "Info"
+    client.post("/api/stations", json={"id": "custom-g1", "name": "Jazz Radio", "url": "http://127.0.0.1:9/a", "tags": "jazz"})
+    client.post("/api/stations", json={"id": "custom-g2", "name": "Autre", "url": "http://127.0.0.1:9/b"})
+    client.post("/api/shows", json={"station_id": "custom-g1", "title": "Le grand concert", "days": "0123456",
+                                    "start": "10:00", "duration": 60})
+    g = client.get("/api/guide?day=2026-12-21&days=7&stations=custom-g1").json()
+    assert g["days"] == 7 and [s["station"]["id"] for s in g["stations"]] == ["custom-g1"]
+    items = g["stations"][0]["items"]
+    assert len(items) == 7 and items[0]["theme"] == "Musique"
+    assert g["stations"][0]["station"]["themes"] == ["Musique"]
+    assert client.get("/api/guide?day=2026-12-01&days=31").json()["end"] - g["start"] > 0

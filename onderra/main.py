@@ -32,7 +32,7 @@ STATIC = Path(__file__).parent / "static"
 DEFAULTS = {
     "buffer_hours": 3,          # tampon des stations favorites
     "demand_minutes": 60,       # tampon des autres stations écoutées
-    "linger_minutes": 20,       # récepteur gardé actif après l'écoute
+    "linger_minutes": 10,       # récepteur gardé actif après l'écoute (zapping)
     "preroll_minutes": 5,       # préchargement avant une émission préférée
     "buffer_kbps": 96,          # qualité du tampon (AAC)
     "record_kbps": 64,          # qualité des enregistrements (AAC, ~29 Mo/h)
@@ -305,29 +305,41 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
 
     # ------------------------------------------------------------ grilles
     @app.get("/api/guide")
-    def guide(day: str | None = None, station: str | None = None):
+    def guide(day: str | None = None, station: str | None = None, days: int = 1, stations: str | None = None):
+        """Grille de un ou plusieurs jours (31 max), pour une sélection de radios favorites."""
         import datetime as dt
+        from .themes import station_themes, theme_of
         tz = core.recorder.tz()
         d = dt.date.fromisoformat(day) if day else dt.datetime.now(tz).date()
+        days = max(1, min(31, int(days)))
         a = dt.datetime(d.year, d.month, d.day, tzinfo=tz).timestamp()
-        b = a + 86400
-        sts = [station_or_404(station)] if station else db.q(
-            "SELECT * FROM stations WHERE favorite=1 ORDER BY position, name")
+        e = d + dt.timedelta(days=days)
+        b = dt.datetime(e.year, e.month, e.day, tzinfo=tz).timestamp()
+        if station:
+            sts = [station_or_404(station)]
+        else:
+            sts = db.q("SELECT * FROM stations WHERE favorite=1 ORDER BY position, name")
+            if stations:
+                keep = set(stations.split(","))
+                sts = [x for x in sts if x["id"] in keep]
         from .recorder import occurrences
         out = []
         for st in sts:
+            sth = station_themes(st.get("tags"), st.get("name"))
             items = [dict(x, kind="guide") for x in db.q(
                 "SELECT start,end,title,subtitle,url,image FROM guide WHERE station_id=? AND end>? AND start<? ORDER BY start",
                 (st["id"], a, b))]
             for sh in db.q("SELECT * FROM shows WHERE station_id=?", (st["id"],)):
-                for s, e in occurrences(sh, a, b, tz):
-                    items.append({"start": s, "end": e, "title": sh["title"], "subtitle": None, "kind": "mine",
+                for s0, e0 in occurrences(sh, a, b, tz):
+                    items.append({"start": s0, "end": e0, "title": sh["title"], "subtitle": None, "kind": "mine",
                                   "show_id": sh["id"], "favorite": sh["favorite"], "record": sh["record"]})
+            for it in items:
+                it["theme"] = theme_of(it["title"], it.get("subtitle"), sth)
             items.sort(key=lambda x: x["start"])
             out.append({"station": {**{k: st[k] for k in ("id", "name", "favicon", "guide_provider")},
-                                    "art": st.get("logo") or st.get("favicon")},
+                                    "art": st.get("logo") or st.get("favicon"), "themes": sth},
                         "items": items})
-        return {"day": d.isoformat(), "start": a, "end": b, "stations": out}
+        return {"day": d.isoformat(), "days": days, "start": a, "end": b, "stations": out}
 
     @app.post("/api/guide/refresh")
     def guide_refresh():

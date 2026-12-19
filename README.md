@@ -14,6 +14,8 @@ La radio sans pub, avec retour en arrière, enregistrements et podcasts. Onderra
 - **En ce moment** : émission en cours et titre diffusé (métadonnées ICY).
 - **6 skins du lecteur** : Studio, Bakélite, Cassette, Vinyle, Néon et Papier.
 - **Logos et visuels** : logos officiels des radios (Wikidata/Wikimedia Commons, sinon icône du site), image de l'émission quand la grille en fournit une, pochette ou photo de l'artiste pour la musique (recherche Deezer).
+- **Grilles filtrables** : vues Jour, Semaine et Mois ; choix d'une ou plusieurs radios favorites ; thèmes (Info, Musique, Culture, Société, Sport, Humour, Sciences, Jeunesse, devinés par mots-clés) ; En ce moment, À venir, Mes émissions, Réécoutables ; recherche ; tri par radio ou par heure.
+- **Zapping** : quand vous changez de radio, la précédente reste en tampon (10 min par défaut, réglable). En y revenant, la lecture reprend là où vous l'aviez quittée, pour sauter la pub de l'autre côté. Bouton ⇄ dans le mini-lecteur pour revenir à la radio précédente.
 - **Écouter sur… (Music Assistant)** : envoie la radio, à l'instant choisi dans le tampon, un enregistrement ou un épisode vers une enceinte de Home Assistant / Music Assistant. Réglages : adresse de HA, jeton d'accès longue durée, et « adresse de l'app vue des enceintes » (ex. `http://192.168.3.91:8790`).
 - **Flux continu et liste M3U** : `/api/stations/<id>/stream.ts?at=<heure unix>` lit le tampon comme une radio classique ; `/stations.m3u` liste vos favoris pour n'importe quel lecteur (VLC, Music Assistant…).
 
