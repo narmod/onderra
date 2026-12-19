@@ -198,3 +198,29 @@ def test_guide_multi_days_and_themes(client):
     assert len(items) == 7 and items[0]["theme"] == "Musique"
     assert g["stations"][0]["station"]["themes"] == ["Musique"]
     assert client.get("/api/guide?day=2026-12-01&days=31").json()["end"] - g["start"] > 0
+
+
+def test_rflive_parse_and_lineup(client):
+    from onderra import rflive
+    t = time.time()
+    raw = {"prev": [{"firstLine": {"title": "Le 7/9"}, "secondLine": {"title": "Les invités"},
+                     "startTime": t - 7200, "endTime": t - 600, "producer": "Léa Salamé"}],
+           "now": {"firstLine": {"title": "Le grand face-à-face", "path": "franceinter/podcasts/x"},
+                   "secondLine": "Débat", "introduction": "Un débat sur l'actualité.",
+                   "startTime": int((t - 600) * 1000), "endTime": t + 3000,
+                   "visuals": {"card": {"src": "https://www.radiofrance.fr/pikapi/images/abc.jpg"}},
+                   "personalities": [{"name": "Ali Baddou"}, {"name": "Natacha Polony"}]},
+           "next": {"firstLine": {"title": "La terre au carré"}, "startTime": t + 3000, "endTime": t + 6600}}
+    live = rflive.parse(raw)
+    assert live["now"]["hosts"] == "Ali Baddou, Natacha Polony"
+    assert live["now"]["image"].endswith("abc.jpg") and live["now"]["start"] < t
+    assert live["now"]["url"] == "https://www.radiofrance.fr/franceinter/podcasts/x"
+    client.post("/api/stations", json={"id": "custom-rf", "name": "France Inter", "url": "http://127.0.0.1:9/x"})
+    rflive.store(client.core.db, "custom-rf", live)
+    st = [s for s in client.get("/api/stations").json() if s["id"] == "custom-rf"][0]
+    assert st["on_air"]["title"] == "Le grand face-à-face" and st["on_air"]["description"]
+    assert st["prev_show"]["title"] == "Le 7/9" and st["prev_show"]["hosts"] == "Léa Salamé"
+    assert st["next_show"]["title"] == "La terre au carré"
+    song = rflive.parse({"now": {"firstLine": {"title": "Feeling Good"}, "song": {"title": "Feeling Good",
+                                 "interpreters": ["Nina Simone"]}}})
+    assert song["now"]["track"]["title"] == "Nina Simone – Feeling Good"

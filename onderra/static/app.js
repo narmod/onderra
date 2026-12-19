@@ -249,7 +249,7 @@ const P = {
   },
   onAir(at) {
     const h = this.history.shows || [];
-    return h.find((s) => s.start <= at && s.end > at) || (this.cur?.station?.on_air && this.cur.station.on_air.start <= at && this.cur.station.on_air.end > at ? this.cur.station.on_air : null);
+    return h.filter((s) => s.start <= at && s.end > at).sort((a, b) => b.start - a.start)[0] || (this.cur?.station?.on_air && this.cur.station.on_air.start <= at && this.cur.station.on_air.end > at ? this.cur.station.on_air : null);
   },
   trackObjAt(at) {
     const t = (this.history.tracks || []).filter((x) => x.at <= at + 10);
@@ -319,6 +319,7 @@ const P = {
     $("[data-act=sleep]").textContent = this.sleepAt ? `☾ ${Math.ceil((this.sleepAt - now()) / 60)} min` : "☾ Minuterie";
     $(".live-btn").classList.toggle("on", live && this.liveOffset() <= 20);
     this.renderZap();
+    this.renderLineup(live ? w : null, show);
     this.renderTimeline();
     updateStage();
     if ("mediaSession" in navigator) {
@@ -336,6 +337,37 @@ const P = {
       return { start, end, pos: this.wall() || end };
     }
     return { start: 0, end: a.duration && isFinite(a.duration) ? a.duration : 0, pos: a.currentTime };
+  },
+  lineup(w, on) {
+    const st = this.cur.station || {};
+    const shows = [...(this.history.shows || [])].sort((a, b) => a.start - b.start);
+    const ref = on ? on.start : w;
+    const prev = [...shows].reverse().find((x) => x.end <= ref + 60 && x !== on) || (st.prev_show && st.prev_show.end <= ref + 60 ? st.prev_show : null);
+    const nref = on ? on.end : w;
+    const next = shows.find((x) => x.start >= nref - 60 && x !== on) || (st.next_show && st.next_show.start >= nref - 60 ? st.next_show : null);
+    return { prev, on, next };
+  },
+  renderLineup(w, on) {
+    const box = $("#lineup"); if (!box) return;
+    if (w == null) { if (this.lineHtml) { box.innerHTML = ""; this.lineHtml = ""; } return; }
+    const L = this.lineup(w, on);
+    const first = this.buf && this.buf.first;
+    const card = (it, label, kind) => {
+      if (!it) return "";
+      const canReplay = kind === "prev" && first && it.start >= first - 60;
+      const act = canReplay ? `<button class="chip" data-lineplay="${it.start}">⤺ Réécouter</button>`
+        : kind === "next" ? `<button class="chip" data-linerec='${esc(JSON.stringify({ start: it.start, end: it.end, title: it.title }))}'>⏺ Enregistrer</button>`
+        : kind === "on" && first && it.start >= first - 60 ? `<button class="chip" data-lineplay="${it.start}">⤺ Depuis le début</button>` : "";
+      return `<article class="lu ${kind}">${it.image ? `<div class="lu-img" style="background-image:url('${esc(it.image)}')"></div>` : ""}
+        <div class="lu-txt"><div class="lu-k">${label} · ${hm(it.start)}–${hm(it.end)}</div>
+        <b>${esc(it.title)}</b>${it.subtitle ? `<p class="lu-sub">${esc(it.subtitle)}</p>` : ""}
+        ${it.hosts ? `<p class="lu-hosts">avec ${esc(it.hosts)}</p>` : ""}
+        ${it.description ? `<details><summary>${esc(it.description.slice(0, 110))}${it.description.length > 110 ? "…" : ""}</summary><p>${esc(it.description)}</p></details>` : ""}
+        ${act ? `<div class="row">${act}</div>` : ""}</div></article>`;
+    };
+    const html = L.prev || L.on || L.next ? `<div class="zap-h">Au programme</div>${card(L.prev, "Avant", "prev")}${card(L.on, "En cours", "on")}${card(L.next, "Ensuite", "next")}` : "";
+    if (html === this.lineHtml) return;
+    this.lineHtml = html; box.innerHTML = html;
   },
   zapList() {
     const lingerS = (+S.settings.linger_minutes || 10) * 60;
@@ -535,7 +567,7 @@ function stationCard(st) {
   const line = on ? esc(on.title) : st.now_playing ? "♪ " + esc(st.now_playing.title) : '<span class="muted">En direct</span>';
   return `<button class="st ${playing ? "playing" : ""}" data-play="${esc(st.id)}">${badge}${logo(st)}
     <div><div class="name">${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}${esc(st.name)}</div>
-    <div class="show">${line}</div></div>${bar}</button>`;
+    <div class="show">${line}</div>${st.next_show ? `<div class="next">Ensuite ${hm(st.next_show.start)} · ${esc(st.next_show.title)}</div>` : ""}</div>${bar}</button>`;
 }
 
 views.listen = async (v) => {
@@ -563,6 +595,8 @@ views.listen = async (v) => {
       <div class="k">${P.isLive() && P.cur.id === heroSt.id ? "En écoute" : "Reprendre"}</div>
       <h3>${esc(on ? on.title : heroSt.name)}</h3>
       <p>${esc(on ? heroSt.name + " · " + hm(on.start) + "–" + hm(on.end) : heroSt.now_playing ? "♪ " + heroSt.now_playing.title : "En direct")}</p>
+      ${on && on.hosts ? `<p class="muted">avec ${esc(on.hosts)}</p>` : ""}
+      ${heroSt.next_show ? `<p class="muted">Ensuite ${hm(heroSt.next_show.start)} · ${esc(heroSt.next_show.title)}</p>` : ""}
       <div class="row"><button class="btn small" data-play="${esc(heroSt.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
       ${on && heroSt.buffer?.first && heroSt.buffer.first <= on.start ? `<button class="btn ghost small" data-play-at="${esc(heroSt.id)}" data-at="${on.start}">⤺ Depuis le début</button>` : ""}</div>
     </div></div>
@@ -1054,6 +1088,10 @@ function bind() {
     openPlayer();
   });
   $("#player").addEventListener("click", (e) => {
+    const lp = e.target.closest("[data-lineplay]");
+    if (lp) { P.seekWall(+lp.dataset.lineplay + 2); return; }
+    const lr = e.target.closest("[data-linerec]");
+    if (lr) { const it = JSON.parse(lr.dataset.linerec); api("recordings", { method: "POST", body: { station_id: P.cur.id, ...it } }).then(() => toast("Enregistrement programmé")).catch((err) => toast(err.message)); return; }
     const z = e.target.closest("[data-zap]");
     if (z) { const l = P.left[z.dataset.zap]; if (l) P.playStation(S.stations.find((s) => s.id === z.dataset.zap) || l.station); return; }
     const b = e.target.closest("[data-act]"); if (b) playerAction(b.dataset.act);

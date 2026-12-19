@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, APP_NAME, artwork, sources
+from . import __version__, APP_NAME, artwork, rflive, sources
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -88,6 +88,8 @@ class App:
     def _background(self) -> None:
         last_guide = last_pod = last_logo = 0.0
         last_icy: dict[str, float] = {}
+        last_rf: dict[str, float] = {}
+        rf_fail: dict[str, int] = {}
         while not self._stop.is_set():
             now = time.time()
             try:
@@ -106,6 +108,35 @@ class App:
                     last_pod = now
                     for p in self.db.q("SELECT id FROM podcasts"):
                         sources.refresh_podcast(self.db, p["id"])
+                # Radio France : émission précédente / en cours / suivante, sans clé (toutes les 60 s)
+                for st in self.db.q("SELECT id, guide_ref FROM stations WHERE guide_provider='radiofrance' "
+                                    "AND guide_ref IS NOT NULL AND favorite=1"):
+                    sid = st["id"]
+                    wait = 60 if rf_fail.get(sid, 0) < 3 else 1800
+                    if now - last_rf.get(sid, 0) < wait:
+                        continue
+                    last_rf[sid] = now
+                    try:
+                        raw = rflive.fetch_raw(st["guide_ref"])
+                        live = rflive.parse(raw) if raw else {}
+                    except Exception as e:
+                        log.warning("direct Radio France %s : %s", sid, e)
+                        live = {}
+                    if not live:
+                        rf_fail[sid] = rf_fail.get(sid, 0) + 1
+                        continue
+                    rf_fail[sid] = 0
+                    rflive.store(self.db, sid, live)
+                    tr = (live.get("now") or {}).get("track")
+                    if tr:
+                        prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
+                        if not prev or prev["title"] != tr["title"]:
+                            cover = tr.get("image")
+                            artist_img = None
+                            if not cover:
+                                cover, artist_img = artwork.track_art(tr["title"])
+                            self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image,artist_image) "
+                                      "VALUES(?,?,?,?,?)", (sid, now, tr["title"], cover, artist_img))
                 for sid, t in list(self.tuners.tuners.items()):
                     if t.running() and now - last_icy.get(sid, 0) > 45:
                         last_icy[sid] = now
@@ -196,13 +227,29 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         st = dict(st)
         st["buffer"] = core.tuners.status(st["id"])
         st["art"] = st.get("logo") or st.get("favicon") or None
-        cur = db.one("SELECT title, subtitle, start, end, image FROM guide WHERE station_id=? AND start<=? AND end>? "
+        cols = "title, subtitle, start, end, image, description, hosts, url"
+        cur = db.one(f"SELECT {cols} FROM guide WHERE station_id=? AND start<=? AND end>? "
                      "ORDER BY start DESC LIMIT 1", (st["id"], now, now))
         st["on_air"] = cur or current_show(st["id"], now)
+        ref = st["on_air"]["start"] if st["on_air"] else now
+        st["prev_show"] = db.one(f"SELECT {cols} FROM guide WHERE station_id=? AND end<=? AND end>? "
+                                 "ORDER BY start DESC LIMIT 1", (st["id"], ref + 60, ref - 6 * 3600))
+        nref = st["on_air"]["end"] if st["on_air"] else now
+        st["next_show"] = db.one(f"SELECT {cols} FROM guide WHERE station_id=? AND start>=? AND start<? "
+                                 "ORDER BY start LIMIT 1", (st["id"], nref - 60, nref + 12 * 3600)) or next_mine(st["id"], nref)
         np = db.one("SELECT title, at, image, artist_image FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1",
                     (st["id"],))
         st["now_playing"] = np if np and now - np["at"] < 1800 else None
         return st
+
+    def next_mine(sid: str, after: float):
+        from .recorder import occurrences
+        best = None
+        for sh in db.q("SELECT * FROM shows WHERE station_id=?", (sid,)):
+            for a, b in occurrences(sh, after - 60, after + 12 * 3600, core.recorder.tz()):
+                if a >= after - 60 and (not best or a < best["start"]):
+                    best = {"title": sh["title"], "subtitle": None, "start": a, "end": b}
+        return best
 
     def current_show(sid: str, now: float):
         from .recorder import occurrences
@@ -300,7 +347,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         """Titres diffusés (ICY) et émissions, pour la frise du tampon."""
         return {"tracks": db.q("SELECT at, title, image, artist_image FROM nowplaying WHERE station_id=? AND at>=? ORDER BY at",
                                (sid, since)),
-                "shows": db.q("SELECT start, end, title, subtitle, image FROM guide WHERE station_id=? AND end>=? ORDER BY start",
+                "shows": db.q("SELECT start, end, title, subtitle, image, description, hosts FROM guide WHERE station_id=? AND end>=? ORDER BY start",
                               (sid, since))}
 
     # ------------------------------------------------------------ grilles
@@ -327,7 +374,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         for st in sts:
             sth = station_themes(st.get("tags"), st.get("name"))
             items = [dict(x, kind="guide") for x in db.q(
-                "SELECT start,end,title,subtitle,url,image FROM guide WHERE station_id=? AND end>? AND start<? ORDER BY start",
+                "SELECT start,end,title,subtitle,url,image,description,hosts FROM guide WHERE station_id=? AND end>? AND start<? ORDER BY start",
                 (st["id"], a, b))]
             for sh in db.q("SELECT * FROM shows WHERE station_id=?", (st["id"],)):
                 for s0, e0 in occurrences(sh, a, b, tz):
@@ -546,6 +593,15 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return {"logo": artwork.resolve_station_logo(db, st)}
 
     # ------------------------------------------------------------ flux continu (Music Assistant, VLC…)
+    @app.get("/api/stations/{sid}/live-raw")
+    def live_raw(sid: str):
+        """Réponse brute de radiofrance.fr (pour vérifier la lecture des champs)."""
+        st = station_or_404(sid)
+        if st.get("guide_provider") != "radiofrance" or not st.get("guide_ref"):
+            raise HTTPException(404, "pas une radio de Radio France")
+        raw = rflive.fetch_raw(st["guide_ref"])
+        return {"raw": raw, "parsed": rflive.parse(raw) if raw else None, "urls": rflive.urls(st["guide_ref"])}
+
     @app.get("/api/stations/{sid}/stream.ts")
     def stream(sid: str, at: float | None = None):
         """Flux audio continu depuis le tampon, à partir de l'heure « at » (ou du direct)."""

@@ -11,7 +11,7 @@ La radio sans pub, avec retour en arrière, enregistrements et podcasts. Onderra
 - **Podcast privé** : vos enregistrements forment un flux RSS à ajouter dans Apple Podcasts ou dans toute autre app de podcasts.
 - **Podcasts** : recherche, abonnements et reprise de lecture.
 - **Grilles des programmes** : API Radio France (clé gratuite), fichiers RadioDNS SPI, et votre grille perso.
-- **En ce moment** : émission en cours et titre diffusé (métadonnées ICY).
+- **Au programme** : émission précédente, en cours et suivante, avec présentateurs, résumé et visuel. Pour Radio France (Inter, Info, Culture, Musique, FIP, Mouv), lues sans clé sur radiofrance.fr chaque minute (`/api/stations/<id>/live-raw` montre la réponse brute) ; pour les autres, grille RadioDNS ou grille perso. Titre diffusé : FIP via radiofrance.fr, sinon métadonnées ICY.
 - **6 skins du lecteur** : Studio, Bakélite, Cassette, Vinyle, Néon et Papier.
 - **Logos et visuels** : logos officiels des radios (Wikidata/Wikimedia Commons, sinon icône du site), image de l'émission quand la grille en fournit une, pochette ou photo de l'artiste pour la musique (recherche Deezer).
 - **Grilles filtrables** : vues Jour, Semaine et Mois ; choix d'une ou plusieurs radios favorites ; thèmes (Info, Musique, Culture, Société, Sport, Humour, Sciences, Jeunesse, devinés par mots-clés) ; En ce moment, À venir, Mes émissions, Réécoutables ; recherche ; tri par radio ou par heure.

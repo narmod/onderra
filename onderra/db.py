@@ -97,6 +97,8 @@ MIGRATIONS = [
     ("stations", "logo_checked", "REAL"),  # date de la dernière recherche
     ("nowplaying", "image", "TEXT"),       # pochette du morceau
     ("nowplaying", "artist_image", "TEXT"),
+    ("guide", "description", "TEXT"),      # résumé de l'émission
+    ("guide", "hosts", "TEXT"),            # présentateurs / producteurs
 ]
 
 

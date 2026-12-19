@@ -1,0 +1,161 @@
+"""« En ce moment » des radios de Radio France, sans clé, depuis les données du site radiofrance.fr.
+
+Le format n'est pas documenté : la lecture est volontairement tolérante (plusieurs noms de champs
+possibles). La réponse brute reste consultable via /api/stations/<id>/live-raw pour ajuster.
+"""
+from __future__ import annotations
+
+import logging
+import time
+
+import httpx
+
+log = logging.getLogger("onderra.rflive")
+
+SLUGS = {"FRANCEINTER": "franceinter", "FRANCEINFO": "franceinfo", "FRANCECULTURE": "franceculture",
+         "FRANCEMUSIQUE": "francemusique", "FIP": "fip", "MOUV": "mouv"}
+UA = "Mozilla/5.0 (compatible; Onderra/0.4; +https://github.com/narmod/onderra)"
+
+
+def urls(code: str) -> list[str]:
+    slug = SLUGS.get(code, code.lower())
+    return [f"https://www.radiofrance.fr/{slug}/api/live/webradios/{slug}",
+            f"https://www.radiofrance.fr/{slug}/api/live",
+            f"https://www.radiofrance.fr/api/v2.1/stations/{slug}/live"]
+
+
+def fetch_raw(code: str, client: httpx.Client | None = None) -> dict | None:
+    own = client is None
+    c = client or httpx.Client(timeout=12, follow_redirects=True, headers={"User-Agent": UA, "Accept": "application/json"})
+    try:
+        for u in urls(code):
+            try:
+                r = c.get(u)
+            except httpx.HTTPError:
+                continue
+            if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
+                return r.json()
+        return None
+    finally:
+        if own:
+            c.close()
+
+
+def _text(v) -> str | None:
+    if isinstance(v, str):
+        return v.strip() or None
+    if isinstance(v, dict):
+        for k in ("title", "name", "text", "label"):
+            if isinstance(v.get(k), str) and v[k].strip():
+                return v[k].strip()
+    return None
+
+
+def _image(v, depth: int = 0) -> str | None:
+    """Première URL d'image trouvée (visuals, visual, cover, image…)."""
+    if depth > 4 or v is None:
+        return None
+    if isinstance(v, str):
+        return v if v.startswith("http") and any(x in v for x in (".jpg", ".jpeg", ".png", ".webp", "/image", "pikapi")) else None
+    if isinstance(v, list):
+        for x in v:
+            img = _image(x, depth + 1)
+            if img:
+                return img
+        return None
+    if isinstance(v, dict):
+        for k in ("src", "url", "webpSrc", "card", "player", "square", "cover", "visual", "visuals", "image"):
+            if k in v:
+                img = _image(v[k], depth + 1)
+                if img:
+                    return img
+    return None
+
+
+def _num(*vals) -> float | None:
+    for v in vals:
+        if isinstance(v, (int, float)) and v > 1e9:
+            return float(v / 1000 if v > 1e12 else v)
+    return None
+
+
+def _people(d: dict) -> str | None:
+    for k in ("producer", "producers", "personalities", "hosts", "presenters", "animators"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+        if isinstance(v, list):
+            names = [_text(x) for x in v]
+            names = [n for n in names if n]
+            if names:
+                return ", ".join(names)
+    return None
+
+
+def parse_step(d) -> dict | None:
+    if isinstance(d, list):
+        d = d[-1] if d else None
+    if not isinstance(d, dict):
+        return None
+    media = d.get("media") if isinstance(d.get("media"), dict) else {}
+    title = _text(d.get("firstLine")) or _text(d.get("title")) or _text(d.get("show"))
+    if not title:
+        return None
+    sub = _text(d.get("secondLine")) or _text(d.get("subtitle"))
+    desc = _text(d.get("thirdLine")) or _text(d.get("introduction")) or _text(d.get("standFirst")) or _text(d.get("description"))
+    out = {
+        "title": title,
+        "subtitle": sub if sub != title else None,
+        "description": desc if desc not in (title, sub) else None,
+        "hosts": _people(d),
+        "image": _image(d.get("visuals")) or _image(d.get("visual")) or _image(d.get("cover")) or _image(d.get("image")),
+        "start": _num(d.get("startTime"), d.get("start"), media.get("startTime")),
+        "end": _num(d.get("endTime"), d.get("end"), media.get("endTime")),
+        "url": None,
+    }
+    for k in ("firstLine", "secondLine"):
+        p = d.get(k)
+        if isinstance(p, dict) and isinstance(p.get("path"), str) and p["path"]:
+            out["url"] = "https://www.radiofrance.fr/" + p["path"].lstrip("/")
+            break
+    song = d.get("song")
+    if isinstance(song, dict):
+        artists = song.get("interpreters") or song.get("performers") or []
+        artist = ", ".join(a if isinstance(a, str) else (_text(a) or "") for a in artists if a) or None
+        out["track"] = {"title": " – ".join(x for x in (artist, _text(song) or _text(song.get("release"))) if x) or title,
+                        "image": out["image"]}
+    return out
+
+
+def parse(raw: dict) -> dict:
+    out = {}
+    for key, names in (("now", ("now",)), ("next", ("next",)), ("prev", ("prev", "previous", "before"))):
+        for n in names:
+            if n in raw:
+                step = parse_step(raw[n])
+                if step:
+                    out[key] = step
+                break
+    return out
+
+
+def store(db, station_id: str, live: dict) -> None:
+    """Range les émissions précédente / en cours / suivante dans la grille."""
+    now = time.time()
+    rows = []
+    for k in ("prev", "now", "next"):
+        it = live.get(k)
+        if not it or "track" in it:  # un morceau (FIP…) n'est pas une émission
+            continue
+        s, e = it.get("start"), it.get("end")
+        if not s or not e or e <= s:
+            continue
+        rows.append((station_id, s, e, it["title"], it.get("subtitle"), it.get("url"), it.get("image"),
+                     it.get("description"), it.get("hosts"), "rflive"))
+    for r in rows:
+        # le direct de radiofrance.fr fait foi : il remplace ce qui chevauche
+        db.x("DELETE FROM guide WHERE station_id=? AND start<? AND end>?", (station_id, r[2] - 60, r[1] + 60))
+    if rows:
+        db.many("INSERT OR REPLACE INTO guide(station_id,start,end,title,subtitle,url,image,description,hosts,source) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+    db.set(f"rflive:{station_id}", {"at": now, **live})
