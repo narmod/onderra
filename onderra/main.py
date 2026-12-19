@@ -616,7 +616,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         st = station_or_404(sid)
         gid = db.get(f"tunein:{sid}") or tunein.search(st["name"])
         if not gid:
-            return {"id": None}
+            with tunein._client() as c:
+                return {"id": None, "candidates": tunein.candidates(st["name"], c, False)[:15]}
         raw = tunein.schedule_raw(gid)
         from zoneinfo import ZoneInfo
         return {"id": gid, "parsed": tunein.parse_schedule(raw, ZoneInfo(core.settings().get("timezone") or "Europe/Paris"))[:10],

@@ -33,26 +33,47 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
+def candidates(query: str, client: httpx.Client, types: bool = True) -> list[dict]:
+    params = {"query": query, "render": "json"}
+    if types:
+        params["types"] = "station"
+    r = client.get(f"{BASE}/Search.ashx", params=params)
+    r.raise_for_status()
+    out = []
+    for it in _walk(r.json().get("body", [])):
+        gid = str(it.get("guide_id") or "")
+        if gid.startswith("s") and it.get("text"):
+            out.append({"id": gid, "text": it["text"], "subtext": it.get("subtext"),
+                        "reliability": it.get("reliability")})
+    return out
+
+
 def search(name: str, client: httpx.Client | None = None) -> str | None:
     """Identifiant TuneIn (sNNNN) de la radio dont le nom correspond le mieux."""
     own = client is None
     c = client or _client()
+    clean = re.sub(r"\(.*?\)", "", name).strip()
+    short = " ".join(clean.split()[:2])
     try:
-        r = c.get(f"{BASE}/Search.ashx", params={"query": name, "types": "station", "render": "json"})
-        r.raise_for_status()
-        data = r.json()
+        cands = []
+        for q, types in ((clean, True), (clean, False), (short, False)):
+            try:
+                cands = candidates(q, c, types)
+            except (httpx.HTTPError, ValueError):
+                cands = []
+            if cands:
+                break
     finally:
         if own:
             c.close()
-    want = _norm(name)
+    want, want_short = _norm(clean), _norm(short)
     best = None
-    for it in _walk(data.get("body", [])):
-        gid = str(it.get("guide_id") or "")
-        if not gid.startswith("s"):
-            continue
-        score = 2 if _norm(it.get("text", "")) == want else 1 if want in _norm(it.get("text", "")) else 0
-        if score and (not best or score > best[0]):
-            best = (score, gid)
+    for i, it in enumerate(cands):
+        t = re.sub(r"\b\d{2,3}([.,]\d)?\b", "", it["text"])  # « RTL 104.3 » → « RTL »
+        nt = _norm(t)
+        score = 4 if nt == want else 3 if nt == want_short else 2 if (want in nt or nt in want) and nt else 0
+        if score and (not best or score > best[0] or (score == best[0] and i < best[2])):
+            best = (score, it["id"], i)
     return best[1] if best else None
 
 
@@ -83,7 +104,7 @@ def schedule_raw(gid: str, day: dt.date | None = None) -> dict:
 def parse_schedule(data: dict, tz: ZoneInfo) -> list[dict]:
     out = []
     for it in _walk(data.get("body", [])):
-        start = _time(it.get("start") or it.get("start_time") or it.get("startTime"), tz)
+        start = _time(it.get("start_utc") or it.get("start") or it.get("start_time") or it.get("startTime"), tz)
         dur = it.get("duration") or it.get("length")
         try:
             dur = float(dur)
