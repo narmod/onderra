@@ -22,9 +22,12 @@ services:
     image: ghcr.io/narmod/onderra:latest
     restart: unless-stopped
     ports: ["8790:8790"]
-    environment: [TZ=Europe/Paris]
+    environment: [TZ=Europe/Paris, BUFFER_DIR=/buffer]
+    tmpfs: ["/buffer:size=1024m"]   # tampon en mémoire vive
     volumes: ["./data:/data"]
 ```
+
+Le tampon peut vivre en mémoire vive (`BUFFER_DIR` + `tmpfs`) : il occupe environ 45 Mo par heure et par station à 96 kbit/s, et les disques ne reçoivent que les enregistrements terminés. Au redémarrage du conteneur, le tampon repart de zéro.
 
 Ensuite, ouvrez `http://<serveur>:8790`. Sur iPhone, dans Safari : Partager, puis « Sur l'écran d'accueil ».
 

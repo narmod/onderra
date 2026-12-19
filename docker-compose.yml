@@ -1,4 +1,6 @@
 # Onderra sur le NAS (Container Station) ou n'importe quel ordinateur avec Docker.
+# Le tampon du direct vit en mémoire vive (tmpfs) : pas d'écriture continue sur les disques.
+# Seuls les enregistrements terminés et la base sont écrits dans /data.
 services:
   onderra:
     image: ghcr.io/narmod/onderra:latest
@@ -9,5 +11,8 @@ services:
       - "8790:8790"
     environment:
       - TZ=Europe/Paris
+      - BUFFER_DIR=/buffer
+    tmpfs:
+      - /buffer:size=1024m   # ~45 Mo par heure et par station en 96 kbit/s
     volumes:
       - /share/Container/onderra:/data   # sur un autre ordinateur : ./data:/data

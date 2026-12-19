@@ -51,7 +51,8 @@ class App:
         if not self.db.get("feed_token"):
             self.db.set("feed_token", secrets.token_urlsafe(12))
         self._settings_cache: dict | None = None
-        self.tuners = TunerManager(self.db, data / "buffer", self.settings)
+        self.buffer_dir = Path(os.environ.get("BUFFER_DIR") or data / "buffer")
+        self.tuners = TunerManager(self.db, self.buffer_dir, self.settings)
         self.recorder = Recorder(self.db, self.tuners, data / "recordings", self.settings)
         self._stop = threading.Event()
 
@@ -157,7 +158,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         def size(p: Path) -> int:
             return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
         du = shutil.disk_usage(core.data)
-        return {"buffer": size(core.data / "buffer"), "recordings": size(core.data / "recordings"),
+        return {"buffer": size(core.buffer_dir), "buffer_in_ram": core.buffer_dir != core.data / "buffer", "recordings": size(core.data / "recordings"),
                 "free": du.free, "total": du.total}
 
     # ------------------------------------------------------------ annuaire
