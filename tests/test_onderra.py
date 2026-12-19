@@ -248,3 +248,17 @@ def test_webgrid_split_times():
     items = webgrids.parse_day_slots(webgrids.text_lines(html), ZoneInfo("Europe/Paris"), dt.date(2026, 12, 19))
     assert [(i["title"], i["hosts"]) for i in items] == [("Le Grand Matin Week-end", "Jean Dupont"), ("On parle Auto", None)]
     assert items[0]["end"] - items[0]["start"] == 3 * 3600
+
+
+def test_webgrid_week_panels():
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    from onderra import webgrids
+    panel = ('<div role="tabpanel"><div>05h00 - 07h00</div><a><span>Europe 1 Bonjour</span><span>Alexandre Le Mer</span></a>'
+             '<div>Les chroniques de l’émission</div><a><span>05h08 - 05h09</span><span>Le pari gagnant</span><span>T. L.</span></a>'
+             '<div>07h00 - 09h00</div><a><span>Europe 1 Matin</span><span>Dimitri Pavlenko</span></a></div>')
+    items = webgrids.parse_week_panels("<nav>Lundi Mardi</nav>" + panel * 7, ZoneInfo("Europe/Paris"), dt.date(2026, 12, 19))
+    titles = [i["title"] for i in items]
+    assert titles.count("Europe 1 Bonjour") == 8 and "Le pari gagnant" not in titles
+    assert items[1]["hosts"] == "Dimitri Pavlenko"
+    assert webgrids.guess("Europe 1") == "europe1"

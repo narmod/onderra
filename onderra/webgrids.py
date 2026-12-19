@@ -18,7 +18,7 @@ MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "ao�
 DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 
 # nom de radio (minuscules) → lecteur
-KNOWN = {"sud radio": "sudradio"}
+KNOWN = {"sud radio": "sudradio", "europe 1": "europe1", "europe1": "europe1"}
 
 
 def guess(name: str) -> str | None:
@@ -142,4 +142,24 @@ def fetch(ref: str, tz: ZoneInfo) -> list[dict]:
                 items += parse_day_slots(text_lines(r.text), tz)
         seen = set()
         return [x for x in items if not (x["start"] in seen or seen.add(x["start"]))]
+    if ref == "europe1":
+        with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": UA}) as c:
+            r = c.get("https://www.europe1.fr/grille-des-programmes")
+        if r.status_code != 200:
+            raise RuntimeError(f"europe1.fr a répondu {r.status_code}")
+        return parse_week_panels(r.text, tz)
     return []
+
+
+def parse_week_panels(page: str, tz: ZoneInfo, today: dt.date | None = None) -> list[dict]:
+    """Grille-type en 7 onglets (lundi → dimanche), appliquée aux 7 prochains jours."""
+    chunks = [c[c.find(">") + 1:] for c in re.split(r'role="tabpanel"', page)[1:]]
+    if len(chunks) < 7:
+        raise RuntimeError(f"grille : {len(chunks)} onglets de jour trouvés au lieu de 7")
+    today = today or dt.datetime.now(tz).date()
+    items: list[dict] = []
+    for off in range(-1, 7):
+        d = today + dt.timedelta(days=off)
+        head = f"{DAYS[d.weekday()]} {d.day} {MONTHS[d.month - 1]} {d.year}"
+        items += parse_day_slots([head] + text_lines(chunks[d.weekday()]), tz, today)
+    return items
