@@ -620,11 +620,16 @@ const THEMES = ["Info", "Musique", "Culture", "Société", "Sport", "Humour", "S
 const GF = Object.assign({ view: "day", date: null, stations: [], themes: [], status: "all", sort: "station", q: "" },
   JSON.parse(localStorage.getItem("guideF") || "{}"));
 GF.date = null; // on revient toujours sur aujourd'hui
+GF.hourOff = 0;
+if (!localStorage.getItem("guideNowV1")) { GF.view = "now"; localStorage.setItem("guideNowV1", "1"); }
+const TL_H = 8, TL_PX = 220; // frise : 8 h affichées par écran, 220 px par heure
+function tlStart() { const d = new Date(); d.setMinutes(0, 0, 0); return d.getTime() / 1000 - 3600 + GF.hourOff * 3600; }
 const saveGF = () => localStorage.setItem("guideF", JSON.stringify({ ...GF, date: null, q: "" }));
 const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const fromIso = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 function guideAnchor() { return GF.date ? fromIso(GF.date) : new Date(new Date().toDateString()); }
 function guideRange() {
+  if (GF.view === "now") { const d = new Date(tlStart() * 1000); d.setHours(0, 0, 0, 0); return { from: d, days: 2 }; }
   const d = guideAnchor();
   if (GF.view === "week") { const m = new Date(d); m.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return { from: m, days: 7 }; }
   if (GF.view === "month") {
@@ -634,6 +639,7 @@ function guideRange() {
   return { from: d, days: 1 };
 }
 function guideShift(n) {
+  if (GF.view === "now") { GF.hourOff += 3 * n; route(); return; }
   const d = guideAnchor();
   if (GF.view === "week") d.setDate(d.getDate() + 7 * n);
   else if (GF.view === "month") { d.setDate(1); d.setMonth(d.getMonth() + n); }
@@ -641,6 +647,7 @@ function guideShift(n) {
   GF.date = isoDate(d); route();
 }
 function guideLabel(r) {
+  if (GF.view === "now") { const a = tlStart() + 3600; return GF.hourOff ? `${dayLabel(a).replace(/^./, (c) => c.toUpperCase())} ${new Date(a * 1000).getHours()} h` : "Maintenant"; }
   const f = r.from;
   if (GF.view === "month") return f.toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
   if (GF.view === "week") { const e = new Date(f); e.setDate(f.getDate() + 6); return `${f.getDate()} ${f.getMonth() !== e.getMonth() ? f.toLocaleDateString("fr-FR", { month: "short" }) : ""} – ${e.getDate()} ${e.toLocaleDateString("fr-FR", { month: "short" })}`; }
@@ -670,6 +677,33 @@ function progBtn(it, st, { withStation = false, withDay = false } = {}) {
     <span class="muted dur">${th}${replay ? "↺ " : ""}${human(it.end - it.start)}</span>${nl}</button>`;
 }
 
+// frise horaire : une ligne par radio, les émissions côte à côte, trait rouge à l'heure actuelle
+function timeline(g, stations) {
+  const a = tlStart(), b = a + TL_H * 3600 * 3; // on charge 24 h de frise, l'écran en montre 8
+  const x = (ts) => ((Math.max(a, Math.min(b, ts)) - a) / 3600) * TL_PX;
+  const t = now();
+  const hours = [];
+  for (let h = a; h < b; h += 3600) hours.push(`<span style="left:${x(h)}px">${new Date(h * 1000).getHours()} h</span>`);
+  const rows = g.stations.map((gs) => {
+    const st = stations.find((s) => s.id === gs.station.id) || gs.station;
+    const first = st.buffer && st.buffer.first;
+    const blocks = gs.items.filter((it) => it.end > a && it.start < b).map((it) => {
+      const dim = !itemMatches(it, st);
+      const cls = it.end < t ? "past" : it.start <= t ? "now" : "";
+      const replay = it.end < t && first && it.start >= first - 60;
+      const w = Math.max(4, x(it.end) - x(it.start) - 3);
+      const data = esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, hosts: it.hosts || null, description: it.description || null, image: it.image || null, show_id: it.show_id || null }));
+      return `<button class="tlb ${cls} ${dim ? "dim" : ""} ${replay ? "replay" : ""} ${it.kind === "mine" ? "mine" : ""}" style="left:${x(it.start)}px;width:${w}px" data-prog='${data}'>
+        <b>${esc(it.title)}</b><small>${hm(it.start)}–${hm(it.end)}${replay ? " · ↺" : ""}${it.hosts ? " · " + esc(it.hosts) : it.subtitle ? " · " + esc(it.subtitle) : ""}</small></button>`;
+    }).join("");
+    return `<div class="tlr"><a class="tll" href="#/station/${encodeURIComponent(st.id)}" title="${esc(st.name)}">${logo(st, "thumb")}<span>${esc(st.name)}</span></a>
+      <div class="tlt" style="width:${x(b)}px">${blocks || `<span class="tlnone">Pas de grille — touche le logo pour ajouter des émissions</span>`}</div></div>`;
+  }).join("");
+  const nowLine = t > a && t < b ? `<i class="tlnow" style="left:${x(t)}px"></i>` : "";
+  return `<div class="tl"><div class="tlscroll"><div class="tlin" style="width:${x(b) + 120}px"><div class="tlh">${hours.join("")}</div>${nowLine}${rows}</div></div></div>
+    <p class="muted" style="font-size:13px">Touche une émission pour l'écouter, la reprendre au début ou l'enregistrer. Les flèches avancent de 3 h.</p>`;
+}
+
 views.guide = async (v) => {
   const stations = await api("stations");
   S.stations = stations;
@@ -689,7 +723,7 @@ views.guide = async (v) => {
   all.sort((a, b) => a[0].start - b[0].start || a[1].name.localeCompare(b[1].name));
   const filtered = GF.themes.length || GF.status !== "all" || GF.q;
 
-  const seg = [["day", "Jour"], ["week", "Semaine"], ["month", "Mois"]].map(([k, l]) => `<button class="${GF.view === k ? "on" : ""}" data-gview="${k}">${l}</button>`).join("");
+  const seg = [["now", "Maintenant"], ["day", "Jour"], ["week", "Semaine"], ["month", "Mois"]].map(([k, l]) => `<button class="${GF.view === k ? "on" : ""}" data-gview="${k}">${l}</button>`).join("");
   const stChips = `<button class="chip ${GF.stations.length ? "" : "on"}" data-gst="">Toutes</button>` +
     favs.map((s) => `<button class="chip stchip ${GF.stations.includes(s.id) ? "on" : ""}" data-gst="${esc(s.id)}">${logo(s, "cl")}${esc(s.name)}</button>`).join("");
   const thChips = `<button class="chip ${GF.themes.length ? "" : "on"}" data-gth="">Tous thèmes</button>` +
@@ -707,6 +741,7 @@ views.guide = async (v) => {
 
   let body = "";
   if (!favs.length) body = `<div class="empty"><b>Aucune radio favorite</b>Ajoutez des radios en favori pour voir leurs grilles.</div>`;
+  else if (GF.view === "now") body = timeline(g, stations);
   else if (GF.view === "day" && GF.sort === "station") {
     body = per.map(({ st, items, total }) => {
       if (!items.length && filtered) return "";
@@ -751,7 +786,7 @@ views.guide = async (v) => {
   }
   if (favs.length && !body.replace(/<[^>]+>/g, "").trim() && GF.view !== "month") body = `<div class="empty"><b>Rien ne correspond</b>Changez les filtres ou la période.</div>`;
   v.innerHTML = `${head}${body}
-    <p class="muted" style="font-size:13px;margin-top:20px">Grilles automatiques : Radio France (clé gratuite dans les réglages) et radios publiant une grille RadioDNS. Pour les autres, ajoutez vos émissions : elles seront préchargées, et enregistrées si vous le souhaitez.</p>`;
+    <p class="muted" style="font-size:13px;margin-top:20px">Grilles automatiques : Radio France (lue sur son site), Europe 1, Sud Radio, les radios présentes dans l’annuaire TuneIn et celles qui publient une grille RadioDNS. Pour les autres, ajoutez vos émissions : elles seront préchargées, et enregistrées si vous le souhaitez.</p>`;
   const q = $("[data-gq]", v);
   q.addEventListener("change", () => { GF.q = q.value.trim(); route(); });
   $("[data-gstatus]", v).addEventListener("change", (e) => { GF.status = e.target.value; saveGF(); route(); });
@@ -1178,7 +1213,7 @@ function bind() {
     if ((b = t.closest("[data-editshow]"))) { const all = await api("shows"); const sh = all.find((x) => x.id === +b.dataset.editshow); if (sh) showForm(sh); return; }
     if ((b = t.closest("[data-gview]"))) { GF.view = b.dataset.gview; saveGF(); route(); return; }
     if ((b = t.closest("[data-gshift]"))) { guideShift(+b.dataset.gshift); return; }
-    if ((b = t.closest("[data-gtoday]"))) { GF.date = null; route(); return; }
+    if ((b = t.closest("[data-gtoday]"))) { GF.date = null; GF.hourOff = 0; route(); return; }
     if ((b = t.closest("[data-gopen]"))) { GF.view = "day"; GF.date = b.dataset.gopen; saveGF(); route(); return; }
     if ((b = t.closest("[data-gst]"))) { const id = b.dataset.gst; GF.stations = !id ? [] : GF.stations.includes(id) ? GF.stations.filter((x) => x !== id) : [...GF.stations, id]; saveGF(); route(); return; }
     if ((b = t.closest("[data-gth]"))) { const k = b.dataset.gth; GF.themes = !k ? [] : GF.themes.includes(k) ? GF.themes.filter((x) => x !== k) : [...GF.themes, k]; saveGF(); route(); return; }

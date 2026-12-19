@@ -151,6 +151,68 @@ def fetch(ref: str, tz: ZoneInfo) -> list[dict]:
     return []
 
 
+RF_SLUGS = {"FRANCEINTER": "franceinter", "FRANCEINFO": "franceinfo", "FRANCECULTURE": "franceculture",
+            "FRANCEMUSIQUE": "francemusique", "FIP": "fip", "MOUV": "mouv"}
+DATE_LINE = re.compile(r"^(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\s+(\d{1,2})(?:er)?\s+(" + "|".join(MONTHS) + r")\s+(\d{4})$", re.I)
+START_RE = re.compile(r"^(\d{1,2})\s*h\s*(\d{2})$", re.I)
+SKIP = re.compile(r"(?i)^(écouter|voir plus|ajouter à une playlist|options épisode|sélectionné|en direct)$")
+
+
+def parse_radiofrance_page(lines: list[str], tz: ZoneInfo, day: dt.date) -> list[dict]:
+    """Page « grille-programmes » de radiofrance.fr : « 06h00 », titre, sous-titre, « Samedi 19 décembre 2026 »."""
+    items: list[dict] = []
+    i = 0
+    while i < len(lines):
+        m = START_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        block = []
+        j = i + 1
+        d = None
+        while j < len(lines) and not START_RE.match(lines[j]) and len(block) < 6:
+            dm = DATE_LINE.match(lines[j])
+            if dm:
+                d = dt.date(int(dm.group(4)), MONTHS.index(dm.group(3).lower()) + 1, int(dm.group(2)))
+                j += 1
+                break
+            if not SKIP.match(lines[j]):
+                block.append(lines[j])
+            j += 1
+        if block and d:
+            start = dt.datetime(d.year, d.month, d.day, int(m.group(1)) % 24, int(m.group(2)), tzinfo=tz).timestamp()
+            title = block[0]
+            sub = next((x for x in block[1:] if x != title), None)
+            items.append({"start": start, "end": None, "title": title, "subtitle": sub, "hosts": None, "url": None})
+        i = j
+    items.sort(key=lambda x: x["start"])
+    for a, b in zip(items, items[1:]):
+        a["end"] = b["start"]
+    if items:
+        items[-1]["end"] = items[-1]["start"] + 3600
+    return [x for x in items if x["end"] > x["start"]]
+
+
+def fetch_radiofrance_site(code: str, tz: ZoneInfo, days: int = 7) -> list[dict]:
+    slug = RF_SLUGS.get(code, code.lower())
+    today = dt.datetime.now(tz).date()
+    items: list[dict] = []
+    with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": UA}) as c:
+        for off in range(-1, days):
+            d = today + dt.timedelta(days=off)
+            r = c.get(f"https://www.radiofrance.fr/{slug}/grille-programmes", params={"date": d.strftime("%d-%m-%Y")})
+            if r.status_code != 200:
+                if off <= 0:
+                    raise RuntimeError(f"radiofrance.fr a répondu {r.status_code}")
+                break
+            got = parse_radiofrance_page(text_lines(r.text), tz, d)
+            # la dernière émission d'un jour se termine au début du jour suivant
+            if items and got and items[-1]["start"] < got[0]["start"] and items[-1]["end"] > got[0]["start"]:
+                items[-1]["end"] = got[0]["start"]
+            items += [x for x in got if not items or x["start"] > items[-1]["start"]]
+    return items
+
+
 def parse_week_panels(page: str, tz: ZoneInfo, today: dt.date | None = None) -> list[dict]:
     """Grille-type en 7 onglets (lundi → dimanche), appliquée aux 7 prochains jours."""
     chunks = [c[c.find(">") + 1:] for c in re.split(r'role="tabpanel"', page)[1:]]

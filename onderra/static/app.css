@@ -415,3 +415,33 @@ main { padding: 16px 16px calc(var(--tabs-h) + var(--mini-h) + 30px + var(--safe
 .gst-head b a { color: inherit; }
 .sh-k { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 6px 2px 0; }
 .ps-img { height: 150px; border-radius: 14px; background: var(--card2) center/cover; margin-bottom: 14px; }
+
+/* Vue « Maintenant » : frise horaire de toutes les radios */
+.tl { --tlw: 104px; --tlrow: 64px; margin: 6px -4px 10px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); overflow: hidden; }
+.tlscroll { overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.tlin { position: relative; padding-bottom: 6px; }
+.tlh { position: relative; height: 28px; margin-left: var(--tlw); border-bottom: 1px solid var(--line); }
+.tlh span { position: absolute; top: 6px; transform: translateX(-50%); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tlh span::after { content: ""; position: absolute; left: 50%; top: 18px; height: 6px; border-left: 1px solid var(--line); }
+.tlnow { position: absolute; top: 22px; bottom: 0; margin-left: var(--tlw); width: 2px; background: var(--accent2); z-index: 3; pointer-events: none; box-shadow: 0 0 8px var(--accent2); }
+.tlnow::before { content: ""; position: absolute; top: -4px; left: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent2); }
+.tlr { display: flex; align-items: stretch; height: var(--tlrow); border-bottom: 1px solid var(--line); }
+.tlr:last-child { border-bottom: 0; }
+.tll { position: sticky; left: 0; z-index: 4; flex: 0 0 var(--tlw); width: var(--tlw); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 4px 6px; background: var(--bg2); border-right: 1px solid var(--line); color: var(--text); text-decoration: none; }
+.tll .thumb { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 9px; background: var(--card2) center/cover; display: grid; place-items: center; color: var(--accent); font: 600 13px var(--serif); }
+.tll span { font-size: 11px; line-height: 1.1; text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.tlt { position: relative; flex: 0 0 auto; }
+.tlb { position: absolute; top: 6px; bottom: 6px; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 4px 8px; margin: 0;
+  text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--card2); color: var(--text); font: inherit; cursor: pointer; overflow: hidden; }
+.tlb b { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tlb small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tlb:hover, .tlb:focus-visible { border-color: var(--accent); outline: none; }
+.tlb.now { background: color-mix(in srgb, var(--accent) 22%, var(--card2)); border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.tlb.now b { color: var(--text); }
+.tlb.past { opacity: .5; }
+.tlb.past.replay { opacity: .8; border-style: dashed; }
+.tlb.mine { box-shadow: inset 3px 0 0 var(--accent2); }
+.tlb.dim { opacity: .25; }
+.tlnone { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); white-space: nowrap; }
+@media (max-width: 600px) { .tl { --tlw: 72px; --tlrow: 58px; } .tll span { display: none; } }

@@ -275,3 +275,20 @@ def test_tunein_schedule_parse():
     items = tunein.parse_schedule(data, ZoneInfo("Europe/Paris"))
     assert [i["title"] for i in items] == ["RTL Matin", "Les Grosses Têtes"]
     assert items[0]["end"] - items[0]["start"] == 10800 and items[0]["subtitle"] == "Thomas Sotto"
+
+
+def test_radiofrance_site_page():
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    from onderra import webgrids
+    html = """<main><h1>Grille des programmes France Inter</h1><p>Samedi 19 décembre 2026</p><button>Jour précédent</button>
+    <div><span>06h00</span><a>Le 6/9</a><p>Le 6/9 accompagne votre matinée</p><p>Samedi 19 décembre 2026</p><button>Écouter</button><span>Voir plus</span></div>
+    <div><span>09h12</span><a>Le programme musical de France Inter</a><p>Le programme musical de France Inter</p><p>Samedi 19 décembre 2026</p></div>
+    <div><span>23h12</span><a>Nuit</a><p>Samedi 19 décembre 2026</p></div>
+    <div><span>00h05</span><a>Zoom Zoom Zen</a><p>Druides : une élite devenue mythe</p><p>Dimanche 20 décembre 2026</p></div></main>"""
+    tz = ZoneInfo("Europe/Paris")
+    items = webgrids.parse_radiofrance_page(webgrids.text_lines(html), tz, dt.date(2026, 12, 19))
+    assert [i["title"] for i in items] == ["Le 6/9", "Le programme musical de France Inter", "Nuit", "Zoom Zoom Zen"]
+    assert items[0]["subtitle"] == "Le 6/9 accompagne votre matinée" and items[1]["subtitle"] is None
+    assert items[0]["end"] - items[0]["start"] == 3 * 3600 + 12 * 60
+    assert dt.datetime.fromtimestamp(items[3]["start"], tz).day == 20
