@@ -600,7 +600,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         if st.get("guide_provider") != "radiofrance" or not st.get("guide_ref"):
             raise HTTPException(404, "pas une radio de Radio France")
         raw = rflive.fetch_raw(st["guide_ref"])
-        return {"raw": raw, "parsed": rflive.parse(raw) if raw else None, "urls": rflive.urls(st["guide_ref"])}
+        return {"raw": raw, "parsed": rflive.parse(raw) if raw else None,
+                "probe": None if raw else rflive.probe(st["guide_ref"])}
 
     @app.get("/api/stations/{sid}/stream.ts")
     def stream(sid: str, at: float | None = None):

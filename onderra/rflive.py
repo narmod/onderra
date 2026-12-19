@@ -21,24 +21,47 @@ def urls(code: str) -> list[str]:
     slug = SLUGS.get(code, code.lower())
     return [f"https://www.radiofrance.fr/{slug}/api/live/webradios/{slug}",
             f"https://www.radiofrance.fr/{slug}/api/live",
+            f"https://www.radiofrance.fr/api/live/{slug}",
+            f"https://www.radiofrance.fr/{slug}/api/live?webradio={slug}",
             f"https://www.radiofrance.fr/api/v2.1/stations/{slug}/live"]
+
+
+def _client() -> httpx.Client:
+    return httpx.Client(timeout=12, follow_redirects=True,
+                        headers={"User-Agent": UA, "Accept": "application/json, text/plain, */*"})
 
 
 def fetch_raw(code: str, client: httpx.Client | None = None) -> dict | None:
     own = client is None
-    c = client or httpx.Client(timeout=12, follow_redirects=True, headers={"User-Agent": UA, "Accept": "application/json"})
+    c = client or _client()
     try:
         for u in urls(code):
             try:
                 r = c.get(u)
-            except httpx.HTTPError:
+                if r.status_code == 200:
+                    data = r.json()
+                    if isinstance(data, dict) and ("now" in data or "next" in data):
+                        return data
+            except (httpx.HTTPError, ValueError):
                 continue
-            if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
-                return r.json()
         return None
     finally:
         if own:
             c.close()
+
+
+def probe(code: str) -> list[dict]:
+    """Diagnostic : ce que répond chaque adresse candidate."""
+    out = []
+    with _client() as c:
+        for u in urls(code):
+            try:
+                r = c.get(u)
+                out.append({"url": u, "status": r.status_code, "type": r.headers.get("content-type"),
+                            "final": str(r.url), "head": r.text[:400]})
+            except httpx.HTTPError as e:
+                out.append({"url": u, "error": str(e)})
+    return out
 
 
 def _text(v) -> str | None:
