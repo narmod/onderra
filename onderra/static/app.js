@@ -831,10 +831,9 @@ views.station = async (v, id) => {
   }).join("");
   const rf = st.guide_provider === "radiofrance";
   const noGrid = !items.filter((x) => x.kind !== "mine").length;
-  const why = rf && !S.settings.radiofrance_token
-    ? `Radio France publie la grille complète, mais il faut une clé gratuite : crée-la sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" class="link">developers.radiofrance.fr</a>, puis colle-la dans les réglages (⚙︎).`
-    : st.guide_provider ? "La grille de cette radio n'a pas pu être lue pour ce jour."
-    : "Cette radio ne publie pas sa grille dans un format lisible. Ajoute les émissions qui t'intéressent : elles seront préchargées et enregistrées si tu veux.";
+  const why = (rf && !S.settings.radiofrance_token
+    ? `Pour la grille officielle complète, crée une clé gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" class="link">developers.radiofrance.fr</a> et colle-la dans les réglages (⚙︎). `
+    : "") + "Aucune grille trouvée pour ce jour (site de la radio, TuneIn). Ajoute les émissions qui t'intéressent : elles seront préchargées, et enregistrées si tu veux.";
   v.innerHTML = `<div class="sthead">${logo(st, "logo")}<div style="min-width:0;flex:1"><h2>${esc(st.name)}</h2>
       <p class="muted">${on ? `En ce moment : <b>${esc(on.title)}</b>${on.hosts ? " · " + esc(on.hosts) : ""}` : "En direct"}</p>
       <div class="row"><button class="btn small" data-play="${esc(st.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
@@ -886,8 +885,10 @@ function stationSettings(id) {
   sheet(`<h3>${esc(st.name)}</h3>
     <label class="switch"><span><b>Tampon permanent</b><br><small class="muted">Toujours reçue par le serveur : retour en arrière de ${S.settings.buffer_hours} h dès l'ouverture. Consomme ~${Math.round((S.settings.buffer_kbps || 96) * 0.45)} Mo/h de disque, effacés au fil de l'eau.</small></span><input type="checkbox" name="always" ${st.always_buffer ? "checked" : ""}></label>
     <div class="field"><label>Source de la grille</label><select name="prov">
-      <option value="">Aucune (mes émissions seulement)</option>
+      <option value="">Automatique (TuneIn) + mes émissions</option>
       <option value="radiofrance" ${st.guide_provider === "radiofrance" ? "selected" : ""}>Radio France</option>
+      <option value="tunein" ${st.guide_provider === "tunein" ? "selected" : ""}>TuneIn (automatique)</option>
+      <option value="web" ${st.guide_provider === "web" ? "selected" : ""} ${st.guide_provider === "web" ? "" : "disabled"}>Site de la radio</option>
       <option value="spi" ${st.guide_provider === "spi" ? "selected" : ""}>RadioDNS (fichier SPI)</option></select></div>
     <div class="field rf ${st.guide_provider === "radiofrance" ? "" : "hidden"}"><label>Station Radio France</label><select name="rf">${rf.map((c) => `<option ${st.guide_ref === c ? "selected" : ""}>${c}</option>`).join("")}</select>
       <div class="hint">${S.settings.radiofrance_token ? "Clé Radio France enregistrée." : "Ajoutez d'abord la clé gratuite Radio France dans les réglages."}</div></div>
@@ -899,7 +900,7 @@ function stationSettings(id) {
     if (act !== "save") return;
     const prov = card.querySelector("[name=prov]").value;
     const body = { always_buffer: card.querySelector("[name=always]").checked ? 1 : 0, url: card.querySelector("[name=url]").value.trim(),
-      guide_provider: prov || null, guide_ref: prov === "radiofrance" ? card.querySelector("[name=rf]").value : prov === "spi" ? card.querySelector("[name=spi]").value.trim() : null };
+      guide_provider: prov || null, guide_ref: prov === "radiofrance" ? card.querySelector("[name=rf]").value : prov === "spi" ? card.querySelector("[name=spi]").value.trim() : prov === "web" ? st.guide_ref : null };
     try { await api("stations/" + encodeURIComponent(id), { method: "PATCH", body }); closeSheet(); toast("Station mise à jour"); route(); }
     catch (e) { toast(e.message); }
   }, (card) => {

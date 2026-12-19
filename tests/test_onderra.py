@@ -262,3 +262,16 @@ def test_webgrid_week_panels():
     assert titles.count("Europe 1 Bonjour") == 8 and "Le pari gagnant" not in titles
     assert items[1]["hosts"] == "Dimitri Pavlenko"
     assert webgrids.guess("Europe 1") == "europe1"
+
+
+def test_tunein_schedule_parse():
+    from zoneinfo import ZoneInfo
+    from onderra import tunein
+    data = {"head": {"title": "RTL"}, "body": [{"element": "outline", "text": "Lundi", "children": [
+        {"element": "outline", "type": "text", "text": "RTL Matin", "subtext": "Thomas Sotto",
+         "start": "2026-12-21T06:00:00Z", "duration": "10800"},
+        {"element": "outline", "type": "text", "text": "Les Grosses Têtes", "start": "2026-12-21T14:00:00Z",
+         "end": "2026-12-21T16:00:00Z"}]}]}
+    items = tunein.parse_schedule(data, ZoneInfo("Europe/Paris"))
+    assert [i["title"] for i in items] == ["RTL Matin", "Les Grosses Têtes"]
+    assert items[0]["end"] - items[0]["start"] == 10800 and items[0]["subtitle"] == "Thomas Sotto"

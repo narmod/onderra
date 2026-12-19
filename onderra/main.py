@@ -100,7 +100,7 @@ class App:
             try:
                 if now - last_guide > 3 * 3600:
                     last_guide = now
-                    for st in self.db.q("SELECT * FROM stations WHERE guide_provider IS NOT NULL"):
+                    for st in self.db.q("SELECT * FROM stations WHERE favorite=1"):
                         try:
                             sources.refresh_guide(self.db, st, self.settings())
                         except Exception as e:
@@ -397,7 +397,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.post("/api/guide/refresh")
     def guide_refresh():
         res = {}
-        for st in db.q("SELECT * FROM stations WHERE guide_provider IS NOT NULL"):
+        for st in db.q("SELECT * FROM stations WHERE favorite=1"):
             try:
                 res[st["name"]] = sources.refresh_guide(db, st, core.settings())
             except Exception as e:
@@ -608,6 +608,19 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         raw = rflive.fetch_raw(st["guide_ref"])
         return {"raw": raw, "parsed": rflive.parse(raw) if raw else None,
                 "probe": None if raw else rflive.probe(st["guide_ref"])}
+
+    @app.get("/api/stations/{sid}/tunein-raw")
+    def tunein_raw(sid: str):
+        """Réponse brute de TuneIn pour cette radio (vérification de la lecture)."""
+        from . import tunein
+        st = station_or_404(sid)
+        gid = db.get(f"tunein:{sid}") or tunein.search(st["name"])
+        if not gid:
+            return {"id": None}
+        raw = tunein.schedule_raw(gid)
+        from zoneinfo import ZoneInfo
+        return {"id": gid, "parsed": tunein.parse_schedule(raw, ZoneInfo(core.settings().get("timezone") or "Europe/Paris"))[:10],
+                "raw": raw}
 
     @app.get("/api/stations/{sid}/stream.ts")
     def stream(sid: str, at: float | None = None):

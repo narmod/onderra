@@ -244,11 +244,23 @@ def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
     now = time.time()
     start = now - 6 * 3600
     end = now + days * 86400
-    if prov == "radiofrance":
-        token = settings.get("radiofrance_token")
-        if not token or not ref:
-            return 0
-        items = fetch_radiofrance(token, ref, start, end)
+    if prov == "radiofrance" and settings.get("radiofrance_token") and ref:
+        items = fetch_radiofrance(settings["radiofrance_token"], ref, start, end)
+    elif prov in ("radiofrance", "tunein", None):
+        # sans clé Radio France, ou pour toute autre radio : grille TuneIn
+        from zoneinfo import ZoneInfo
+        from . import tunein
+        gid = db.get(f"tunein:{station['id']}")
+        if not gid:
+            gid = tunein.search(station["name"])
+            if not gid:
+                return 0
+            db.set(f"tunein:{station['id']}", gid)
+        items = tunein.fetch(gid, ZoneInfo(settings.get("timezone") or "Europe/Paris"))
+        prov = "tunein"
+        if items:
+            start = min(start, items[0]["start"])
+            end = max(end, items[-1]["end"])
     elif prov == "web" and ref:
         from zoneinfo import ZoneInfo
         from . import webgrids
