@@ -254,10 +254,25 @@ def read_rds(freq: float, seconds: int) -> tuple[str, str]:
     if not shutil.which("redsea"):
         return "", ""
     cmd = f"timeout {seconds} rtl_fm -f {freq:.2f}M -M fm -l 0 -A std -p 0 -s 171k -F 9 - 2>/dev/null | redsea -r 171k 2>/dev/null"
-    try:
-        res = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=seconds + 6).stdout
-    except subprocess.TimeoutExpired as e:
-        res = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+    # lancé dans son propre groupe : « Arrêter la recherche » coupe rtl_fm et redsea tout de suite (SIGTERM)
+    import tempfile
+    with tempfile.TemporaryFile("w+") as out:
+        p = subprocess.Popen(["bash", "-c", cmd], stdout=out, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        t_end = time.time() + seconds + 6
+        while p.poll() is None and time.time() < t_end and not fm_scan_state.get("cancel"):
+            time.sleep(0.2)
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(timeout=3)
+            except Exception:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+                p.wait()
+        out.seek(0)
+        res = out.read()
     ENGINE.released()
     time.sleep(ENGINE.SETTLE)
     names, pis = [], []

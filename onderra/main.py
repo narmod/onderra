@@ -18,7 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import multisource, myradio, poddl, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
+from . import linkdir, multisource, myradio, poddl, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -889,7 +889,10 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.post("/api/radio/add-found")
     def radio_add_found(request: Request, body: dict = Body(default={})):
         """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
-        return add_found(body.get("kind"), favorite=False)
+        res = add_found(body.get("kind"), favorite=False)
+        if background and res["added"]:
+            linkdir.link_all_bg(db, after_link)
+        return res
 
     scan_all_state = {"running": False, "step": "", "report": db.get("scan_all_report")}
 
@@ -920,6 +923,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                           "error": " ; ".join(e for e in (dab.scan_state.get("error"), sdr.fm_scan_state.get("error")) if e)}
                 db.set("scan_all_report", report)
                 scan_all_state["report"] = report
+                if background:  # puis infos de l'annuaire (logo, grille, flux de secours) pour les nouvelles radios
+                    linkdir.link_all_bg(db, after_link)
                 log.info("tout scanner : %d ajoutées, %d rattachées, %d FM sans nom, %d doublons à vérifier",
                          len(res["added"]), len(res["linked"]), len(res["unnamed"]), len(dups))
             except Exception as e:  # pragma: no cover
@@ -953,6 +958,50 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         for i in ids:
             db.x("UPDATE stations SET favorite=0 WHERE id=?", (i,))
         return {"count": len(ids)}
+
+    # ------------------------------------------------------------ annuaire ↔ radios de la clé
+    def after_link(sid: str):
+        """Après un rattachement : grille et logo tout de suite."""
+        st = db.one("SELECT * FROM stations WHERE id=?", (sid,))
+        if not st or not background:
+            return
+        threading.Thread(target=sources.refresh_guide_status, args=(db, st, core.settings()), daemon=True).start()
+        threading.Thread(target=artwork.resolve_station_logo, args=(db, st), daemon=True).start()
+
+    @app.get("/api/stations/{sid}/directory")
+    def station_directory(sid: str, q: str = ""):
+        """Radios de l'annuaire qui pourraient être celle-ci (« Associer à… »)."""
+        st = station_or_404(sid)
+        name = q.strip() or st["name"]
+        try:
+            rows = linkdir.candidates(name) if not q.strip() else sources.directory_search(name, limit=40)
+        except Exception as e:
+            raise HTTPException(502, f"annuaire injoignable : {e}")
+        return {"query": linkdir.search_name(name), "linked": (db.get("directory_links", {}) or {}).get(sid),
+                "results": [{k: r.get(k) for k in ("name", "url", "homepage", "favicon", "tags", "country", "codec", "bitrate", "clicks")}
+                            for r in rows[:30]]}
+
+    @app.post("/api/stations/{sid}/directory")
+    def station_directory_link(sid: str, r: dict = Body(...)):
+        st = station_or_404(sid)
+        if not r.get("url") or not r.get("name"):
+            raise HTTPException(400, "radio de l'annuaire manquante")
+        res = linkdir.apply(db, st, r, rename=bool(r.get("rename", True)))
+        after_link(sid)
+        return {**res, "station": enrich(station_or_404(sid))}
+
+    @app.post("/api/radio/link-directory")
+    def radio_link_directory(request: Request):
+        """Relie à l'annuaire toutes les radios de la clé sans flux internet (rattachements sûrs seulement)."""
+        require_admin(request)
+        if not linkdir.link_all_bg(db, after_link):
+            raise HTTPException(409, "rattachement déjà en cours")
+        return linkdir.state
+
+    @app.get("/api/radio/link-directory")
+    def radio_link_directory_state():
+        return {**linkdir.state, "report": linkdir.state["report"] or db.get("directory_link_report"),
+                "todo": len(linkdir.key_stations(db))}
 
     # ------------------------------------------------------------ remise à zéro (Admin › Réinitialiser)
     KEEP_SETTINGS = ("radiofrance_token", "ha_url", "ha_token", "podcastindex_key", "podcastindex_secret",

@@ -1048,7 +1048,8 @@ function stationSettings(id) {
   const others = S.stations.filter((x) => x.id !== id);
   sheet(`<h3>${esc(st.name)}</h3>
     <div class="field"><label>Source d'écoute</label><div class="src-list" data-srclist><div class="spinner"></div></div>
-      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn ghost small" data-sheet-act="suggest">Chercher d'autres sources</button><button class="btn ghost small" data-sheet-act="addurl">Ajouter une adresse</button></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn ghost small" data-sheet-act="suggest">Chercher d'autres sources</button><button class="btn ghost small" data-sheet-act="addurl">Ajouter une adresse</button><button class="btn ghost small" data-sheet-act="dirlink">Associer à l'annuaire…</button></div>
+      <div data-dirbox></div>
       <div class="hint">Touchez une source pour l'écouter. Les enregistrements passent par internet quand la radio en a un, et basculent sur l'antenne si le flux tombe (si la clé est libre). Le sport en direct s'écoute par l'antenne.</div></div>
     <label class="switch"><span><b>Tampon permanent</b><br><small class="muted">Toujours reçue par le serveur : retour en arrière de ${S.settings.buffer_hours} h dès l'ouverture. Consomme ~${Math.round((S.settings.buffer_kbps || 96) * 0.45)} Mo/h de disque, effacés au fil de l'eau.</small></span><input type="checkbox" name="always" ${st.always_buffer ? "checked" : ""}></label>
     <div class="field"><label>Grille des programmes</label><a class="btn ghost small" href="#/admin/${encodeURIComponent(id)}" data-sheet-act="admin">Choisir la source ou régler un lecteur sur mesure ›</a></div>
@@ -1059,6 +1060,7 @@ function stationSettings(id) {
     if (act === "remove") { await api("stations/" + encodeURIComponent(id), { method: "DELETE" }); closeSheet(); toast("Retirée de vos radios"); route(); return; }
     if (act === "admin") { closeSheet(); return; }
     if (act === "suggest") return loadSources(card, id, true);
+    if (act === "dirlink") return dirLink(card, id);
     if (act === "addurl") {
       const url = prompt("Adresse du flux (https://…, dab://canal/sid ou fm://89.5)"); if (!url) return;
       try { await api(`stations/${encodeURIComponent(id)}/sources`, { method: "POST", body: { url: url.trim() } }); loadSources(card, id); } catch (e) { toast(e.message); }
@@ -1080,6 +1082,17 @@ function stationSettings(id) {
     loadSources(card, id);
     card.onclick = async (e) => {  // remplacé à chaque ouverture (pas d'écouteurs empilés)
       let b;
+      if ((b = e.target.closest("[data-dirpick]"))) {
+        const r = JSON.parse(b.dataset.dirpick); b.disabled = true;
+        try {
+          const res = await api(`stations/${encodeURIComponent(id)}/directory`, { method: "POST", body: r });
+          const i = S.stations.findIndex((x) => x.id === id); if (i >= 0) S.stations[i] = res.station;
+          toast(`Associée à « ${r.name} »` + (res.renamed ? ` (renommée)` : "") + (res.twin ? ` ; ce flux est déjà la fiche « ${res.twin.name} » : rassemblez-les` : res.source ? " ; flux internet ajouté en secours" : ""));
+          card.querySelector("[data-dirbox]").innerHTML = ""; loadSources(card, id);
+        } catch (err) { toast(err.message); b.disabled = false; }
+        return;
+      }
+      if ((b = e.target.closest("[data-dirsearch]"))) return dirLink(card, id, card.querySelector("[name=dirq]").value);
       if ((b = e.target.closest("[data-srcdel]"))) {
         e.stopPropagation();
         try { await api(`stations/${encodeURIComponent(id)}/sources?url=${encodeURIComponent(b.dataset.srcdel)}`, { method: "DELETE" }); loadSources(card, id); } catch (err) { toast(err.message); }
@@ -1101,6 +1114,18 @@ function stationSettings(id) {
       }
     };
   });
+}
+async function dirLink(card, id, q) {
+  const box = card.querySelector("[data-dirbox]"); if (!box) return;
+  box.innerHTML = '<div class="spinner"></div>';
+  let r;
+  try { r = await api(`stations/${encodeURIComponent(id)}/directory${q ? "?q=" + encodeURIComponent(q) : ""}`); } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  box.innerHTML = `<p style="font-size:13px;margin:10px 0 6px"><b>Annuaire</b> · recherche « ${esc(r.query)} »${r.linked ? ` · déjà associée à « ${esc(r.linked.name)} »` : ""}</p>
+    <div class="row" style="gap:6px;margin-bottom:6px"><input name="dirq" placeholder="Autre nom à chercher" value="${esc(q || "")}" style="flex:1"><button class="btn ghost small" data-dirsearch>Chercher</button></div>
+    <div class="src-list scroll-list">${r.results.map((x) => `<div class="src">${x.favicon ? `<img src="${esc(x.favicon)}" alt="" style="width:28px;height:28px;border-radius:6px;object-fit:contain" onerror="this.remove()">` : '<span class="k">Web</span>'}
+      <span class="l">${esc(x.name)}<small>${esc([x.country, x.tags, x.codec && x.bitrate ? x.codec + " " + x.bitrate + " k" : ""].filter(Boolean).join(" · "))}</small></span>
+      <button class="btn small" data-dirpick='${esc(JSON.stringify(x))}'>Associer</button></div>`).join("") || '<p class="muted" style="font-size:13px">Rien trouvé sous ce nom : essayez le nom complet de la radio.</p>'}</div>
+    <div class="hint">« Associer » recopie le logo, le site, le genre et la grille de la radio de l'annuaire, et ajoute son flux internet comme source de secours. Un nom court ou provisoire (« NOSTALGI », « FM 99.8 ») est remplacé par le vrai nom.</div>`;
 }
 async function loadSources(card, id, suggest) {
   const box = card.querySelector("[data-srclist]"); if (!box) return;
@@ -1204,8 +1229,9 @@ views.admin = async (v, focus) => {
     ${prioHtml}
     ${guideLogHtml(glog)}
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
-      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small" data-scanall>Tout scanner</button><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button></div></div>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small" data-scanall>Tout scanner</button><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button><button class="btn ghost small" data-linkdir>Relier à l'annuaire</button></div></div>
       ${keyFavHtml}
+      <div id="linkdir"></div>
       <div id="scanall"></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
     ${resetHtml}
@@ -1271,6 +1297,11 @@ views.admin = async (v, focus) => {
       try { const r = await api("admin/reset/default-favorites", { method: "PUT" }); toast(`${r.count} radio(s) gardée(s) comme favoris par défaut`); } catch (err) { toast(err.message); }
       return reload();
     }
+    if ((b = t.closest("[data-linkdir]"))) {
+      b.disabled = true;
+      try { await api("radio/link-directory", { method: "POST" }); } catch (err) { toast(err.message); }
+      b.disabled = false; return linkDirPanel(v);
+    }
     if ((b = t.closest("[data-prio-save]"))) {
       const out = {};
       for (const use of Object.keys(PUSE)) {
@@ -1301,7 +1332,7 @@ views.admin = async (v, focus) => {
     if ((b = t.closest("[data-admlogout]"))) { await api("admin/logout", { method: "POST" }).catch(() => {}); localStorage.removeItem("onderra-admin"); toast("Déconnecté"); location.hash = "#/"; }
   };
   if (focus) { const g = data.stations.find((x) => x.id === focus); if (g) guideEditor(g, data, reload); }
-  dabPanel(v); scanAllPanel(v);
+  dabPanel(v); scanAllPanel(v); linkDirPanel(v);
 };
 
 async function scanAllPanel(v) {
@@ -1309,7 +1340,7 @@ async function scanAllPanel(v) {
   const st = await api("radio/scan-all").catch(() => null); if (!st) return;
   const r = st.report;
   let html = "";
-  if (st.running) html = `<p style="margin:8px 0"><button class="btn ghost small" data-scanstop style="float:right">Arrêter</button><b>Tout scanner…</b> ${esc(st.step)}${st.step.startsWith("Recherche DAB") && st.dab.total ? ` (canal ${esc(st.dab.channel || "")}, ${st.dab.done}/${st.dab.total})` : st.step.startsWith("Recherche FM") && st.fm.total ? ` (${st.fm.done}/${st.fm.total})` : ""}</p>`;
+  if (st.running) html = `<p style="margin:8px 0"><button class="btn small" data-scanstop style="float:right">Arrêter la recherche</button><b>Tout scanner…</b> ${esc(st.step)}${st.step.startsWith("Recherche DAB") && st.dab.total ? ` (canal ${esc(st.dab.channel || "")}, ${st.dab.done}/${st.dab.total})` : st.step.startsWith("Recherche FM") && st.fm.total ? ` (${st.fm.done}/${st.fm.total})` : ""}</p>`;
   else if (r) html = `<div class="adm-box" style="margin:8px 0;font-size:14px"><b>Dernier « Tout scanner »</b> · ${dayLabel(r.at)} ${hm(r.at)}${r.minutes ? ` · ${r.minutes} min` : ""}<br>
     ${r.error && !r.added ? `<span style="color:var(--accent2)">${esc(r.error)}</span>` : `${r.dab ?? 0} radios DAB+ et ${r.fm ?? 0} FM captées · <b>${(r.added || []).length} ajoutées</b> · <b>${(r.linked || []).length} rattachées</b> à une fiche existante${(r.unnamed || []).length ? ` · ${r.unnamed.length} FM sans nom RDS laissées de côté` : ""}${(r.duplicates || []).length ? ` · <span style="color:var(--accent2)">${r.duplicates.length} doublon(s) à vérifier ci-dessous</span>` : ""}
     ${(r.linked || []).length ? `<details style="margin-top:6px"><summary class="link" style="cursor:pointer">Rattachées</summary><small>${r.linked.map(esc).join("<br>")}</small></details>` : ""}
@@ -1324,8 +1355,8 @@ async function dabPanel(v) {
   const [st, sc, fm] = await Promise.all([api("dab/status").catch((e) => ({ ok: false, error: e.message })), api("dab/scan"), api("fm/scan").catch(() => ({ running: false }))]);
   const found = sc.found || [];
   const running = sc.running || fm.running;
-  const prog = sc.running ? `<p style="margin:0 0 10px"><button class="btn ghost small" data-scanstop style="float:right">Arrêter</button><b>Recherche DAB+…</b> canal ${esc(sc.channel)} (${sc.done}/${sc.total}). Environ 5 minutes ; les radios de la clé sont coupées pendant ce temps.</p>`
-    : fm.running ? `<p style="margin:0 0 10px"><button class="btn ghost small" data-scanstop style="float:right">Arrêter</button><b>Recherche FM…</b> ${esc(fm.step || "")}${fm.total ? ` (${fm.done}/${fm.total})` : ""}. Environ 3 à 5 minutes.</p>` : "";
+  const prog = sc.running ? `<p style="margin:0 0 10px"><button class="btn small" data-scanstop style="float:right">Arrêter la recherche</button><b>Recherche DAB+…</b> canal ${esc(sc.channel)} (${sc.done}/${sc.total}). Environ 5 minutes ; les radios de la clé sont coupées pendant ce temps.</p>`
+    : fm.running ? `<p style="margin:0 0 10px"><button class="btn small" data-scanstop style="float:right">Arrêter la recherche</button><b>Recherche FM…</b> ${esc(fm.step || "")}${fm.total ? ` (${fm.done}/${fm.total})` : ""}. Environ 3 à 5 minutes.</p>` : "";
   const where = st.builtin ? "intégrée à Onderra" : esc(st.url || "");
   const state = !st.ok ? `<p style="color:var(--accent2);font-size:14px;margin:0 0 10px">Clé radio indisponible (${where}) : ${esc(st.error || "")}.</p>`
     : st.idle ? `<p class="muted" style="font-size:14px;margin:0 0 10px">Clé radio ${where}, ${st.fm ? `en FM sur ${esc(st.fm)} MHz` : "au repos"}.</p>`
@@ -1347,6 +1378,18 @@ async function dabPanel(v) {
   if (running) setTimeout(() => { if (document.body.contains(box)) dabPanel(v); }, 4000);
 }
 
+async function linkDirPanel(v) {
+  const box = v.querySelector("#linkdir"); if (!box) return;
+  let st; try { st = await api("radio/link-directory"); } catch (_) { return; }
+  const r = st.report;
+  if (st.running) box.innerHTML = `<div class="adm-box" style="margin-bottom:10px;font-size:14px"><b>Rattachement à l'annuaire…</b> ${st.done}/${st.total}</div>`;
+  else if (r) box.innerHTML = `<div class="adm-box" style="margin-bottom:10px;font-size:14px"><b>Annuaire</b> (${esc(ago(r.at))}) : ${r.linked.length} radio(s) reliée(s)${r.linked.length ? ` <small class="muted">(${r.linked.slice(0, 10).map(esc).join(", ")}${r.linked.length > 10 ? "…" : ""})</small>` : ""}.
+    ${r.doubt.length ? `<br>À choisir vous-même (fiche ⋯ › Associer à l'annuaire) : ${r.doubt.map(esc).join(", ")}.` : ""}
+    ${r.none.length ? `<br>Pas trouvées : ${r.none.map(esc).join(", ")}.` : ""}${r.twins.length ? `<br>Doublons à rassembler : ${r.twins.map(esc).join(", ")}.` : ""}
+    ${st.todo ? `<br><span class="muted">${st.todo} radio(s) de la clé sans flux internet.</span>` : ""}</div>`;
+  else box.innerHTML = "";
+  if (st.running) setTimeout(() => { if (document.body.contains(box)) linkDirPanel(v); }, 3000);
+}
 function guideLogHtml(log) {
   if (!log.length) return "";
   const last = {}; log.forEach((l) => { last[l.sid] = l; });

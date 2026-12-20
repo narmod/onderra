@@ -532,3 +532,4 @@ main { padding: 16px 16px calc(var(--tabs-h) + var(--mini-h) + 30px + var(--safe
 /* listes longues (recherche DAB+/FM, annuaire) : au-delà de ~10 lignes, défilement dans la liste */
 #dabbox .adm-list, #ex-results .list{max-height:620px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .mr .thumb{width:62px}
+.scroll-list{max-height:340px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}

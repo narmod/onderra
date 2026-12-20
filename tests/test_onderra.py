@@ -756,3 +756,33 @@ def test_resets_and_undo(client):
     core.db.x("INSERT INTO recordings(id,station_id,title,start,end,status) VALUES(901,'rtl','x',0,1,'recording')")
     assert client.post("/api/admin/reset/dab").status_code == 409
     core.tuners.shutdown()
+
+
+def test_link_directory(client, monkeypatch):
+    from onderra import linkdir, sources
+    rows = {"Nostalgie": [{"name": "Nostalgie", "url": "https://n.example/nostalgie.mp3", "favicon": "https://n.example/logo.png",
+                           "homepage": "https://nostalgie.fr", "tags": "oldies", "country": "FR", "codec": "MP3", "bitrate": 128}],
+            "NRJ": [{"name": "NRJ", "url": "https://n.example/nrj.mp3", "country": "FR"},
+                    {"name": "NRJ Lyon", "url": "https://n.example/nrjlyon.mp3", "country": "FR"},
+                    {"name": "NRJ Hits", "url": "https://n.example/hits.mp3", "country": "FR"}],
+            "Radio Classique": [{"name": "Radio Classique", "url": "https://n.example/rc.mp3", "country": "FR"},
+                                {"name": "Radio Classique Lounge", "url": "https://n.example/rcl.mp3", "country": "FR"}]}
+    monkeypatch.setattr(sources, "directory_search", lambda q, limit=40, **k: rows.get(q, []))
+    assert linkdir.search_name("NOSTALGI") == "Nostalgie"
+    core = client.core
+    client.post("/api/stations", json={"id": "fm-99-8", "name": "NOSTALGI", "url": "fm://99.8", "favorite": False})
+    client.post("/api/stations", json={"id": "fm-104-5", "name": "CLASSIQ", "url": "fm://104.5", "favorite": False})
+    client.post("/api/stations", json={"id": "fm-100-1", "name": "XYZ", "url": "fm://100.1", "favorite": False})
+    rep = linkdir.link_all(core.db)
+    st = core.db.one("SELECT * FROM stations WHERE id='fm-99-8'")
+    assert st["name"] == "Nostalgie" and st["favicon"] == "https://n.example/logo.png" and st["homepage"] == "https://nostalgie.fr"
+    kinds = sorted(s["kind"] for s in client.get("/api/stations/fm-99-8/sources").json()["sources"])
+    assert kinds == ["fm", "web"]
+    # « Radio Classique » : un seul nom compact (classique) parmi les résultats identiques → sûr ; Lounge filtré
+    assert any(x.startswith("CLASSIQ") for x in rep["linked"]) and rep["none"] == ["XYZ"]
+    # choix manuel depuis la fiche
+    r = client.get("/api/stations/fm-100-1/directory", params={"q": "NRJ"}).json()
+    assert len(r["results"]) == 3
+    res = client.post("/api/stations/fm-100-1/directory", json=r["results"][0]).json()
+    assert res["source"] and res["station"]["name"] == "XYZ"
+    assert client.get("/api/stations/fm-100-1/directory").json()["linked"]["name"] == "NRJ"
