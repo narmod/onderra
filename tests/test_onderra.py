@@ -447,3 +447,11 @@ def test_dab_slide_endpoint(client):
     client.core.slides["x"] = ("abc", b"\x89PNG" + b"0" * 300, "image/png")
     r = client.get("/api/stations/x/slide?h=abc")
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+
+
+def test_host_names():
+    from onderra.artwork import host_names
+    assert host_names("Yves Calvi & Amandine Bégot") == ["Yves Calvi", "Amandine Bégot"]
+    assert host_names("Le Service Culture & Yves Calvi") == ["Yves Calvi"]
+    assert host_names("Sidonie Bonnec et Thomas Hugues") == ["Sidonie Bonnec", "Thomas Hugues"]
+    assert host_names(None) == []

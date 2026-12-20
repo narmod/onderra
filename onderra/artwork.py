@@ -180,6 +180,70 @@ def fill_guide_images(db: DB, max_items: int = 30) -> int:
     return n
 
 
+HOST_SPLIT = re.compile(r"\s*(?:,|&|/|\bet\b|\bavec\b)\s*", re.I)
+
+
+def host_names(hosts: str | None) -> list[str]:
+    """« Yves Calvi & Amandine Bégot » → ["Yves Calvi", "Amandine Bégot"] (vrais noms seulement)."""
+    out = []
+    for n in HOST_SPLIT.split(hosts or ""):
+        n = n.strip(" .")
+        if 2 <= len(n.split()) <= 4 and not re.search(r"\d|service|rédaction|équipe|invité", n, re.I):
+            out.append(n)
+    return out
+
+
+def wikidata_person_photos(names: list[str], client: httpx.Client) -> dict[str, str]:
+    """Photos Wikimedia Commons de personnes (humains ayant une image) par nom exact, en une requête."""
+    if not names:
+        return {}
+    labels = " ".join(f"{_sparql_str(n)}@fr" for n in names)
+    q = f"""SELECT ?name ?img (COUNT(?occ) AS ?n) WHERE {{
+      VALUES ?name {{ {labels} }} ?p rdfs:label ?name ; wdt:P31 wd:Q5 ; wdt:P18 ?img .
+      OPTIONAL {{ ?p wdt:P106 ?occ . VALUES ?occ {{ wd:Q1930187 wd:Q2722764 wd:Q947873 wd:Q245068 wd:Q1622272 wd:Q177220 }} }}
+    }} GROUP BY ?name ?img ORDER BY DESC(?n)"""
+    r = client.get(WIKIDATA_SPARQL, params={"query": q},
+                   headers={**HEADERS, "Accept": "application/sparql-results+json"}, timeout=40)
+    r.raise_for_status()
+    out: dict[str, str] = {}
+    for b in r.json()["results"]["bindings"]:
+        name = b["name"]["value"]
+        if name not in out:
+            out[name] = commons_png(b["img"]["value"], 320)
+    return out
+
+
+def fill_host_photos(db: DB, max_names: int = 25) -> int:
+    """Émissions sans visuel : photo de l'animateur (Wikidata), cherchée une fois par nom (cache 60 jours)."""
+    now = time.time()
+    rows = db.q("SELECT DISTINCT hosts FROM guide WHERE hosts IS NOT NULL AND (image IS NULL OR image='') "
+                "AND end > ? AND start < ?", (now - 6 * 3600, now + 2 * 86400))
+    cache = db.get("host_photos", {}) or {}
+    todo = []
+    for r in rows:
+        for n in host_names(r["hosts"]):
+            c = cache.get(n)
+            if (c is None or now - c[1] > 60 * 86400) and n not in todo:
+                todo.append(n)
+    todo = todo[:max_names]
+    if todo:
+        try:
+            with httpx.Client(headers=HEADERS) as c:
+                found = wikidata_person_photos(todo, c)
+        except Exception:
+            return 0
+        for n in todo:
+            cache[n] = [found.get(n, ""), now]
+        db.set("host_photos", cache)
+    n = 0
+    for r in rows:
+        photo = next((cache[h][0] for h in host_names(r["hosts"]) if h in cache and cache[h][0]), None)
+        if photo:
+            db.x("UPDATE guide SET image=? WHERE hosts=? AND (image IS NULL OR image='') AND end > ?", (photo, r["hosts"], now - 6 * 3600))
+            n += 1
+    return n
+
+
 TRACK = re.compile(r"^\s*(?P<artist>.+?)\s+[-–]\s+(?P<title>.+?)\s*$")
 
 

@@ -135,6 +135,7 @@ class App:
                     last_logo = now
                     artwork.fill_station_logos(self.db)
                     artwork.fill_guide_images(self.db)
+                    artwork.fill_host_photos(self.db)
                 if now - last_pod > 2 * 3600:
                     last_pod = now
                     for p in self.db.q("SELECT id FROM podcasts"):
