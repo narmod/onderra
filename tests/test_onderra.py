@@ -386,7 +386,10 @@ def test_mytuner_week():
     items = mytuner.expand(week, tz, dt.date(2026, 12, 20), days=2)  # dim. 20 : sam. 19, dim. 20, lun. 21
     assert [i["title"] for i in items] == ["Le Grand Jury", "RTL Matin", "Les Nocturnes"]
     assert dt.datetime.fromtimestamp(items[1]["start"], tz) == dt.datetime(2026, 12, 21, 7, 0, tzinfo=tz)
-    assert mytuner.guess("RTL") and not mytuner.guess("RTL2")
+    assert mytuner.guess("RTL") and mytuner.guess("RTL2") != mytuner.guess("RTL")
+    from onderra import multisource
+    assert multisource.same_radio(mytuner.slug_name("radio-rtl-2-direct"), "RTL2")
+    assert not multisource.same_radio(mytuner.slug_name("radio-rtl-direct"), "RTL2")
 
 
 def test_dab_parse_and_services():
@@ -540,3 +543,17 @@ def test_key_guard_recording(client, monkeypatch):
     assert "fm-a" not in core.tuners.tuners
     assert not sdr.ENGINE.ready()  # repos de la clé avant la nouvelle fréquence
     core.tuners.shutdown()
+
+
+def test_guide_log_and_fallback(client, monkeypatch):
+    from onderra import mytuner, sources, tunein
+    monkeypatch.setattr(tunein, "search", lambda name: None)
+    monkeypatch.setattr(mytuner, "discover", lambda name, log=None: "https://mytuner-radio.com/fr/radio/x-1/")
+    monkeypatch.setattr(mytuner, "fetch", lambda url, tz: [{"start": time.time() + 60, "end": time.time() + 3600, "title": "Le Morning"}])
+    client.post("/api/stations", json={"id": "x", "name": "Radio X", "url": "http://x/x.mp3"})
+    st = client.core.db.one("SELECT * FROM stations WHERE id='x'")
+    assert sources.refresh_guide_status(client.core.db, st, client.core.settings()) == 1
+    st = client.core.db.one("SELECT * FROM stations WHERE id='x'")
+    assert st["guide_provider"] == "mytuner"
+    log = client.get("/api/admin/guide-log").json()
+    assert [l["provider"] for l in log if l["sid"] == "x"][-2:] == ["tunein", "mytuner"]

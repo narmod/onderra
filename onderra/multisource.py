@@ -23,9 +23,17 @@ def norm_tokens(name: str) -> frozenset[str]:
     return frozenset(keep or toks)
 
 
+def compact(name: str) -> str:
+    """« RTL 2 », « RTL2 », « Radio RTL 2 » → « rtl2 » (ordre gardé, mots neutres retirés)."""
+    s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower().replace("&", " ")
+    toks = [t for t in re.split(r"[^a-z0-9+]+", s) if t]
+    keep = [t for t in toks if t not in STOP] or toks
+    return "".join(keep)
+
+
 def same_radio(a: str, b: str) -> bool:
     ta, tb = norm_tokens(a), norm_tokens(b)
-    return bool(ta) and ta == tb
+    return bool(ta) and (ta == tb or compact(a) == compact(b))
 
 
 def kind_of(url: str) -> str:

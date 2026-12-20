@@ -735,6 +735,11 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         time.sleep(0.2)
         return dab.scan_state
 
+    @app.get("/api/admin/guide-log")
+    def admin_guide_log(request: Request):
+        require_admin(request)
+        return db.get("guide_log", [])
+
     def guard_scan():
         holder = core.tuners.key_holder()
         if holder:

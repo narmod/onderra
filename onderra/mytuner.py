@@ -16,7 +16,11 @@ from . import webgrids
 
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 # nom de radio (minuscules) → page myTuner
-KNOWN = {"rtl": "https://mytuner-radio.com/fr/radio/radio-rtl-direct-408797/"}
+KNOWN = {"rtl": "https://mytuner-radio.com/fr/radio/radio-rtl-direct-408797/",
+         "rtl2": "https://mytuner-radio.com/fr/radio/radio-rtl-2-direct-407798/",
+         "rtl 2": "https://mytuner-radio.com/fr/radio/radio-rtl-2-direct-407798/"}
+BASE = "https://mytuner-radio.com"
+LINK = re.compile(r'href="(?:https://mytuner-radio\.com)?(/fr/radio/([a-z0-9-]+?)-(\d+)/)"')
 ROW = re.compile(r"(?is)<tr[^>]*>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>")
 SLOT = re.compile(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})")
 
@@ -84,3 +88,43 @@ def fetch(url: str, tz: ZoneInfo) -> list[dict]:
     if not week:
         raise ValueError("pas de grille sur cette page myTuner")
     return expand(week, tz)
+
+
+def slug_name(slug: str) -> str:
+    """« radio-rtl-2-direct » → « rtl 2 »."""
+    s = re.sub(r"^radio-", "", slug)
+    s = re.sub(r"-(direct|en-direct|live|ecouter|fm)$", "", s)
+    return s.replace("-", " ")
+
+
+def discover(name: str, log=None) -> str | None:
+    """Cherche la page myTuner d'une radio : recherche du site, puis « stations connexes » des pages connues."""
+    from .multisource import same_radio
+    from urllib.parse import quote
+    known = guess(name)
+    if known:
+        return known
+    pages = [f"{BASE}/fr/search/?q={quote(name)}", f"{BASE}/fr/recherche/?q={quote(name)}"] + sorted(set(KNOWN.values()))
+    seen = set()
+    with httpx.Client(timeout=15, follow_redirects=True,
+                      headers={"User-Agent": webgrids.UA, "Accept-Language": "fr-FR,fr;q=0.9"}) as c:
+        for page in pages:
+            try:
+                r = c.get(page)
+            except httpx.HTTPError as e:
+                if log:
+                    log(f"myTuner {page} : {e.__class__.__name__}")
+                continue
+            if r.status_code >= 400:
+                if log:
+                    log(f"myTuner {page} : {r.status_code}")
+                continue
+            if "/fr/radio/" in str(r.url) and same_radio(slug_name(str(r.url).rstrip("/").rsplit("/", 1)[-1].rsplit("-", 1)[0]), name):
+                return str(r.url)
+            for path, slug, _id in LINK.findall(r.text):
+                if path in seen:
+                    continue
+                seen.add(path)
+                if same_radio(slug_name(slug), name):
+                    return BASE + path
+    return None

@@ -239,16 +239,51 @@ def parse_spi(xml: bytes) -> list[dict]:
     return out
 
 
+LOG_MAX = 300
+
+
+def guide_log(db: DB, station: dict, provider: str | None, count: int, error: str | None = None, step: str | None = None) -> None:
+    """Journal des lectures de grille (Admin › Journal des grilles), pour savoir ce qui manque et pourquoi."""
+    log = db.get("guide_log", [])
+    log.append({"at": time.time(), "sid": station["id"], "name": station.get("name"), "provider": provider or "auto",
+                "count": count, "error": error, "step": step})
+    db.set("guide_log", log[-LOG_MAX:])
+
+
 def refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
-    """Rafraîchit la grille d'une radio et note le résultat (affiché dans la page Admin)."""
+    """Rafraîchit la grille d'une radio, essaie une autre source si rien n'est trouvé, et note tout."""
+    prov = station.get("guide_provider")
     try:
         n = refresh_guide(db, station, settings)
-        db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": n})
-        return n
+        err = None
     except Exception as e:
-        msg = str(e) or e.__class__.__name__
-        db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": 0, "error": msg})
-        return f"erreur : {msg}"
+        n, err = 0, str(e) or e.__class__.__name__
+    guide_log(db, station, prov or "tunein", n, err, "lecture")
+    if not n and prov in (None, "tunein"):
+        # rien via TuneIn : chercher la radio sur myTuner (grille de la semaine), puis garder cette source
+        from . import mytuner
+        notes = []
+        try:
+            url = mytuner.discover(station["name"], log=notes.append)
+        except Exception as e:
+            url, notes = None, notes + [str(e)]
+        if url:
+            db.x("UPDATE stations SET guide_provider='mytuner', guide_ref=? WHERE id=?", (url, station["id"]))
+            st2 = {**station, "guide_provider": "mytuner", "guide_ref": url}
+            try:
+                n, err = refresh_guide(db, st2, settings), None
+            except Exception as e:
+                n, err = 0, str(e) or e.__class__.__name__
+            guide_log(db, station, "mytuner", n, err, f"source trouvée automatiquement : {url}")
+        else:
+            guide_log(db, station, "mytuner", 0, "radio introuvable sur myTuner" + (" (" + "; ".join(notes[:3]) + ")" if notes else ""),
+                      "recherche d'une autre source")
+    if err and not n:
+        db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": 0, "error": err})
+        return f"erreur : {err}"
+    db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": n,
+                                              **({} if n else {"error": "aucune émission trouvée : nouvel essai dans 30 min"})})
+    return n
 
 
 def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:

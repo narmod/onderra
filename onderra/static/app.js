@@ -1112,7 +1112,7 @@ function guideRow(g) {
 views.admin = async (v, focus) => {
   const status = await api("admin/status");
   if (!status.ok) { try { await adminLogin(); } catch (e) { v.innerHTML = `<div class="empty"><b>Administration</b>Mot de passe demandé.<div style="margin-top:12px"><a class="btn small" href="#/admin">Réessayer</a></div></div>`; return; } }
-  const [data, dups] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => [])]);
+  const [data, dups, glog] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => [])]);
   S.admin = data;
   const KN = { dab: "DAB+", fm: "FM", web: "internet" };
   const dupHtml = dups.length ? `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Doublons à rassembler</h3></div>
@@ -1124,6 +1124,7 @@ views.admin = async (v, focus) => {
     <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour chaque radio favorite : d'où vient sa grille et ce qu'Onderra a trouvé. « Régler » permet de changer de source ou de décrire un lecteur sur mesure pour le site de la radio.</p>
     <div class="adm-list">${data.stations.map(guideRow).join("") || '<div class="empty">Aucune radio favorite.</div>'}</div></section>
     ${dupHtml}
+    ${guideLogHtml(glog)}
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button></div></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
@@ -1202,6 +1203,18 @@ async function dabPanel(v) {
     : !running ? `<p class="muted" style="font-size:14px;margin:0">Aucune radio trouvée pour l'instant. « Chercher en DAB+ » parcourt les canaux 5A à 13F ; « Chercher en FM » repère les stations de 87,5 à 108 MHz et lit leur nom RDS.</p>` : "";
   box.innerHTML = state + prog + list + (sc.error ? `<p style="color:var(--accent2);font-size:13px">${esc(sc.error)}</p>` : "") + (fm.error ? `<p style="color:var(--accent2);font-size:13px">${esc(fm.error)}</p>` : "");
   if (running) setTimeout(() => { if (document.body.contains(box)) dabPanel(v); }, 4000);
+}
+
+function guideLogHtml(log) {
+  if (!log.length) return "";
+  const last = {}; log.forEach((l) => { last[l.sid] = l; });
+  const missing = Object.values(last).filter((l) => !l.count);
+  const rows = log.slice(-60).reverse().map((l) => `<div class="adm-row"><div class="thumb" style="font-size:11px">${hm(l.at)}</div><div class="adm-main"><b>${esc(l.name || l.sid)}</b>
+    <small>${esc(l.provider)} · ${l.count ? `<span style="color:var(--accent)">${l.count} émissions</span>` : `<span style="color:var(--accent2)">${esc(l.error || "rien trouvé")}</span>`}${l.step && l.step !== "lecture" ? " · " + esc(l.step) : ""} · ${dayLabel(l.at)}</small></div></div>`).join("");
+  return `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Journal des grilles</h3></div>
+    <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Chaque lecture de grille est notée ici. Une radio sans grille est relue toutes les 30 minutes ; si TuneIn n'a rien, Onderra cherche aussi sur myTuner et garde la source qui marche.
+    ${missing.length ? `<br><b style="color:var(--accent2)">Sans grille pour l'instant : ${missing.map((l) => esc(l.name || l.sid)).join(", ")}</b> (« Régler » permet de donner l'adresse d'une page de grille).` : "<br>Toutes les radios ont une grille."}</p>
+    <details><summary class="link" style="cursor:pointer;margin-bottom:8px">Voir les ${Math.min(60, log.length)} dernières lectures</summary><div class="adm-list">${rows}</div></details></section>`;
 }
 
 function scraperFields(c = {}) {
