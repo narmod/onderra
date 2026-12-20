@@ -35,8 +35,9 @@ async function api(path, opts = {}) {
   if (r.status === 401 && !opts.noLogin) { await adminLogin(); return api(path, { ...opts, noLogin: true }); }
   if (!r.ok) {
     let msg = r.statusText;
-    try { msg = (await r.json()).detail || msg; } catch (_) {}
-    const e = new Error(msg); e.status = r.status; throw e;
+    let detail = null;
+    try { detail = (await r.json()).detail; msg = (detail && detail.message) || detail || msg; } catch (_) {}
+    const e = new Error(typeof msg === "string" ? msg : JSON.stringify(msg)); e.status = r.status; e.detail = detail; throw e;
   }
   return r.json();
 }
@@ -122,7 +123,10 @@ const P = {
     this.render(); if (open) openPlayer();
     this.setLoading(true);
     try { this.buf = await api(`stations/${encodeURIComponent(st.id)}/tune`, { method: "POST" }); }
-    catch (e) { toast(e.message); }
+    catch (e) {
+      if (e.status === 409 && e.detail && e.detail.busy) { this.setLoading(false); this.stop(true); return keyBusy(st, e.detail); }
+      toast(e.message);
+    }
     const ready = await this.waitBuffer(at ? 25 : 2.5);
     if (this.cur?.id !== st.id) return;
     if (ready) { this.loadHls(at); if (resumed) toast(`Reprise là où vous l'aviez quittée (${hm(at)}) · DIRECT pour le direct`); }
@@ -560,6 +564,21 @@ function route() {
   const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin }[name] || views.listen;
   fn(v, arg ? decodeURIComponent(arg) : undefined).catch((e) => { v.innerHTML = `<div class="empty"><b>Oups</b>${esc(e.message)}</div>`; });
   window.scrollTo(0, 0);
+}
+
+// garde-fou : la clé enregistre une autre fréquence
+function keyBusy(st, d) {
+  const r = d.busy.recording;
+  sheet(`<h3>Clé radio occupée</h3><p style="font-size:15px">${esc(d.message)}</p>
+    <p class="muted" style="font-size:13px">La clé ne capte qu'un bouquet DAB+ ou une fréquence FM à la fois. Onderra ne coupe jamais un enregistrement tout seul.</p>
+    <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn ghost" data-sheet-act="keep">Garder l'enregistrement</button>
+    ${r ? `<button class="btn" data-sheet-act="stop">Arrêter l'enregistrement et écouter ${esc(st.name)}</button>` : ""}</div>`, async (act) => {
+    if (act === "keep") return closeSheet();
+    if (act !== "stop") return;
+    if (!confirm(`Arrêter maintenant l'enregistrement « ${r.title} » ? Ce qui est déjà enregistré est gardé.`)) return;
+    try { await api(`recordings/${r.id}/stop`, { method: "POST" }); closeSheet(); toast("Enregistrement arrêté, changement de fréquence…"); setTimeout(() => P.playStation(st, { open: true }), 2500); }
+    catch (e) { toast(e.message); }
+  });
 }
 
 // source réellement reçue : antenne, internet, secours, sport en direct

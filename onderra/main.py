@@ -404,7 +404,35 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         core.tuners.touch(sid)
         db.x("UPDATE stations SET last_played=? WHERE id=?", (time.time(), sid))
         core.tuners.tick()
-        return core.tuners.status(sid)
+        stt = core.tuners.status(sid)
+        if stt["error"].startswith("clé radio occupée"):
+            # garde-fou : on ne coupe jamais un enregistrement pour écouter ; on dit pourquoi et on propose
+            holder = core.tuners.key_holder()
+            if holder:
+                core.tuners.wants.get(sid, {}).pop("listen", None)
+                r = holder["recording"]
+                msg = (f"La clé radio enregistre « {r['title']} » ({r['station'] or ''}) sur {holder['what']}"
+                       + (f" jusqu'à {time.strftime('%H:%M', time.localtime(r['end']))}" if r else "")
+                       + ". Cette radio n'a pas de flux internet de secours.")
+                raise HTTPException(409, {"message": msg, "busy": holder})
+        return stt
+
+    @app.post("/api/recordings/{rid}/stop")
+    def stop_recording(rid: int):
+        """Arrête un enregistrement maintenant (ce qui est déjà reçu est gardé) ou annule s'il n'a pas commencé."""
+        r = db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+        if not r:
+            raise HTTPException(404)
+        now = time.time()
+        with core.tuners.lock:
+            core.tuners.wants.get(r["station_id"], {}).pop(f"rec{rid}", None)
+            if r["status"] in ("scheduled", "recording") and r["start"] < now:
+                db.x("UPDATE recordings SET end=?, status='recording' WHERE id=?", (now, rid))
+                return {"ok": True, "stopped": True}
+            if r["status"] == "scheduled":
+                core.recorder.delete(rid)
+                return {"ok": True, "cancelled": True}
+        return {"ok": True}
 
     @app.get("/api/stations/{sid}/buffer")
     def buffer(sid: str):
@@ -702,9 +730,17 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         chans = [c.upper() for c in (body.get("channels") or []) if c and c.upper() in dab.CHANNELS] or None
         if sdr.fm_scan_state["running"]:
             raise HTTPException(409, "recherche FM en cours")
+        guard_scan()
         threading.Thread(target=dab.scan, args=(tuner.dab_base(), chans), daemon=True).start()
         time.sleep(0.2)
         return dab.scan_state
+
+    def guard_scan():
+        holder = core.tuners.key_holder()
+        if holder:
+            r = holder["recording"]
+            raise HTTPException(409, f"La clé enregistre « {r['title'] if r else '?'} » sur {holder['what']} : "
+                                     "recherche impossible tant que l'enregistrement n'est pas fini (ou arrêté).")
 
     def radio_found() -> list[dict]:
         """Radios trouvées par la clé (DAB+ puis FM), marquées « added » si déjà dans Onderra."""
@@ -730,6 +766,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             raise HTTPException(409, "une recherche est déjà en cours")
         if not shutil.which("rtl_power"):
             raise HTTPException(400, "outils FM absents de cette installation")
+        guard_scan()
 
         def stop_sdr():
             time.sleep(2.5)  # la boucle des récepteurs arrête les radios de la clé (ENGINE.scanning)

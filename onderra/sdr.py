@@ -64,6 +64,15 @@ class Engine:
         self.welle_channel: str | None = None
         self.scanning = False
         self.last_dab_use = 0.0
+        self.released_at = 0.0   # dernière fois qu'un programme a lâché la clé
+
+    SETTLE = 1.5  # secondes de repos de la clé entre deux usages (FM ↔ DAB+, changement de fréquence)
+
+    def released(self) -> None:
+        self.released_at = time.time()
+
+    def ready(self) -> bool:
+        return time.time() - self.released_at >= self.SETTLE
 
     @property
     def base(self) -> str:
@@ -107,6 +116,7 @@ class Engine:
         with self.lock:
             if self.welle_running():
                 log.info("welle-cli s'arrête (clé libérée)")
+                self.released_at = time.time()
                 try:
                     os.killpg(self.welle.pid, signal.SIGTERM)
                     self.welle.wait(timeout=5)

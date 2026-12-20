@@ -87,6 +87,9 @@ class Tuner:
         return self.proc is not None and self.proc.poll() is None
 
     def stop(self) -> None:
+        from . import sdr
+        if self.proc is not None and sdr.is_fm(self.url):
+            sdr.ENGINE.released()  # rtl_fm lâche la clé : petit repos avant le prochain usage
         if self.proc and self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
@@ -179,7 +182,8 @@ class TunerManager:
         self.thread: threading.Thread | None = None
         self.last_cleanup = 0.0
         self.fallback: dict[str, tuple[str, float]] = {}   # radio → (source de secours, jusqu'à)
-        self.notes: dict[str, str] = {}                    # pourquoi une autre source que celle choisie
+        self.notes: dict[str, str] = {}
+        self.busy: dict[str, str] = {}                     # radios en attente de la clé (et pourquoi)                    # pourquoi une autre source que celle choisie
         self.root.mkdir(parents=True, exist_ok=True)
 
     # --- besoins -------------------------------------------------------
@@ -210,7 +214,7 @@ class TunerManager:
             "since": t.started if t and t.running() else None,
             "first": first["a"] if first else None,
             "live": last["e"] if last else None,
-            "error": (t.last_error if t else "") or "",
+            "error": (t.last_error if t else "") or self.busy.get(station_id, ""),
             "wanted": self.wanted(station_id),
             "source": t.url if t else None,
             "note": self.notes.get(station_id, ""),
@@ -245,6 +249,22 @@ class TunerManager:
     def web_alt(st: dict) -> str | None:
         from .multisource import sources_of
         return next((s["url"] for s in sources_of(st) if s["kind"] == "web"), None)
+
+    def key_holder(self, now: float | None = None) -> dict | None:
+        """Enregistrement qui tient la clé radio en ce moment (None si la clé est libre pour l'écoute)."""
+        from . import sdr
+        now = now or time.time()
+        for sid, t in self.tuners.items():
+            if not sdr.is_sdr(t.url):
+                continue
+            for reason, until in self.wants.get(sid, {}).items():
+                if reason.startswith("rec") and until > now:
+                    r = self.db.one("SELECT r.id, r.title, r.start, r.end, r.status, s.name station FROM recordings r "
+                                    "LEFT JOIN stations s ON s.id=r.station_id WHERE r.id=?", (reason[3:],)) if reason[3:].isdigit() else None
+                    res = sdr.resource(t.url)
+                    return {"recording": r, "station_id": sid, "source": t.url,
+                            "what": f"bouquet DAB+ {res[1]}" if res and res[0] == "dab" else f"FM {res[1]} MHz" if res else t.url}
+        return None
 
     def has_air(self, sid: str) -> bool:
         from .multisource import sources_of
@@ -305,6 +325,7 @@ class TunerManager:
             stations = {s["id"]: s for s in self.db.q(
                 "SELECT id,url,sources,codec,bitrate,always_buffer FROM stations")}
             wanted = {sid for sid in stations if self.wanted(sid, now)}
+            self.busy.clear()
             urls = self.choose_sources(stations, wanted, now)
             from . import sdr
             res = {sid: sdr.resource(u) for sid, u in urls.items()}
@@ -333,6 +354,7 @@ class TunerManager:
                             self.notes[sid] = busy + " : flux internet utilisé"
                         else:
                             wanted.discard(sid)
+                            self.busy[sid] = busy
                             t = self.tuners.get(sid)
                             if t:
                                 t.last_error = busy
@@ -363,6 +385,8 @@ class TunerManager:
                     t = Tuner(sid, url, self.root, int(self.settings()["buffer_kbps"]))
                     self.tuners[sid] = t
                 if not t.running() and now >= t.next_try:
+                    if sdr.is_sdr(url) and not sdr.ENGINE.ready() and not (url.startswith("dab://") and sdr.ENGINE.welle_running()):
+                        continue  # la clé vient d'être lâchée : on attend son repos (1,5 s) avant de la reprendre
                     if t.proc is not None:  # il vient de s'arrêter
                         self.collect(t)
                         t.last_error = t.tail_error() or "flux interrompu"

@@ -515,3 +515,28 @@ def test_source_choice_rules(client, monkeypatch):
     tm.tick()
     assert tm.tuners["rtl"].url.startswith("http") and tm.tuners["fm-1"].url == "fm://91.1"
     tm.shutdown()
+
+
+def test_key_guard_recording(client, monkeypatch):
+    from onderra import dab, sdr
+    monkeypatch.setattr(dab, "resolve", lambda url, base: "http://127.0.0.1:1/none")
+    monkeypatch.setattr(sdr, "fm_command", lambda sid, f, out: ["sleep", "30"])
+    core = client.core
+    sdr.ENGINE.released_at = 0
+    client.post("/api/stations", json={"id": "fm-a", "name": "Radio A", "url": "fm://91.1"})
+    client.post("/api/stations", json={"id": "fm-b", "name": "Radio B", "url": "fm://99.9"})
+    now = time.time()
+    rid = core.db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES('fm-a','Le journal',?,?,'recording',?)",
+                    (now - 60, now + 600, now))
+    core.tuners.want("fm-a", f"rec{rid}", now + 700)
+    core.tuners.tick()
+    assert core.tuners.tuners["fm-a"].running()
+    r = client.post("/api/stations/fm-b/tune")
+    assert r.status_code == 409 and "Le journal" in r.json()["detail"]["message"]
+    assert core.tuners.tuners["fm-a"].running()  # l'enregistrement n'a pas été coupé
+    assert client.post("/api/fm/scan").status_code in (400, 409)
+    assert client.post(f"/api/recordings/{rid}/stop").json()["stopped"]
+    core.tuners.tick()
+    assert "fm-a" not in core.tuners.tuners
+    assert not sdr.ENGINE.ready()  # repos de la clé avant la nouvelle fréquence
+    core.tuners.shutdown()
