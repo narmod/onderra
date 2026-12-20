@@ -424,7 +424,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
               "radiofrance" if rf else "web" if web else "mytuner" if myt else None, rf or web or myt, time.time()))
         if not sid.startswith(("custom-", "dab-", "fm-")):
             threading.Thread(target=sources.directory_click, args=(sid,), daemon=True).start()
-        if background:  # grille lue tout de suite, sans attendre le passage des 3 h
+        if background and st.get("favorite", True):  # grille lue tout de suite, sans attendre le passage des 3 h
             threading.Thread(target=sources.refresh_guide_status, args=(db, station_or_404(sid), core.settings()),
                              daemon=True).start()
         if not st.get("no_artwork"):
@@ -861,23 +861,74 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def fm_scan_get():
         return {**sdr.fm_scan_state, "found": [f for f in radio_found() if f["kind"] == "fm"]}
 
-    @app.post("/api/radio/add-found")
-    def radio_add_found(request: Request, body: dict = Body(default={})):
-        """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
-        kind = body.get("kind")
-        added, linked = [], []
+    def add_found(kind: str | None = None, favorite: bool = True, skip_unnamed: bool = False) -> dict:
+        """Ajoute les radios trouvées par la clé ; une radio déjà connue reçoit seulement la nouvelle source."""
+        added, linked, unnamed = [], [], []
         for f in radio_found():
             if f["added"] or (kind and f["kind"] != kind):
                 continue
+            if f["kind"] == "fm" and sdr.unnamed(f["name"]) and skip_unnamed:
+                unnamed.append(f["name"])
+                continue
             sid = f"dab-{f['channel']}-{f['sid'].replace('0x', '')}" if f["kind"] == "dab" else f"fm-{f['sid'].replace('.', '-')}"
-            twin = multisource.find_twin(db, f["name"], favorites_only=True)
+            twin = multisource.find_twin(db, f["name"], favorites_only=False)
             if twin:  # la radio existe déjà (internet ou autre bouquet) : on lui ajoute la source antenne
                 multisource.add_source(db, twin["id"], {"url": f["url"], "origin": "clé"})
                 linked.append(f"{f['name']} → {twin['name']}")
                 continue
-            add_station({"id": sid, "name": f["name"], "url": f["url"], "tags": f["kind"], "country": "FR", "separate": True})
+            add_station({"id": sid, "name": f["name"], "url": f["url"], "tags": f["kind"], "country": "FR",
+                         "separate": True, "favorite": favorite})
             added.append(f["name"])
-        return {"added": added, "linked": linked}
+        return {"added": added, "linked": linked, "unnamed": unnamed}
+
+    @app.post("/api/radio/add-found")
+    def radio_add_found(request: Request, body: dict = Body(default={})):
+        """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
+        return add_found(body.get("kind"))
+
+    scan_all_state = {"running": False, "step": "", "report": db.get("scan_all_report")}
+
+    @app.post("/api/radio/scan-all")
+    def radio_scan_all(request: Request, body: dict = Body(default={})):
+        """Tout scanner : DAB+ puis FM, puis ajout des radios et rattachement aux fiches existantes."""
+        require_admin(request)
+        if scan_all_state["running"] or dab.scan_state["running"] or sdr.fm_scan_state["running"]:
+            raise HTTPException(409, "une recherche est déjà en cours")
+        guard_scan()
+        favorite = bool(body.get("favorite", False))
+
+        def run():
+            scan_all_state.update(running=True, step="Recherche DAB+ (canaux 5A à 13F)")
+            t0 = time.time()
+            try:
+                dab.scan(tuner.dab_base(), None)
+                if shutil.which("rtl_power"):
+                    scan_all_state["step"] = "Recherche FM et lecture des noms RDS"
+                    sdr.fm_scan(lambda: time.sleep(2.5))
+                scan_all_state["step"] = "Ajout et rattachement des radios"
+                res = add_found(None, favorite=favorite, skip_unnamed=True)
+                dups = multisource.duplicates(db)
+                report = {"at": time.time(), "minutes": round((time.time() - t0) / 60, 1),
+                          "dab": len(dab.scan_state["found"]), "fm": len(sdr.fm_scan_state["found"]),
+                          **res, "duplicates": [[x["name"] for x in g] for g in dups],
+                          "error": " ; ".join(e for e in (dab.scan_state.get("error"), sdr.fm_scan_state.get("error")) if e)}
+                db.set("scan_all_report", report)
+                scan_all_state["report"] = report
+                log.info("tout scanner : %d ajoutées, %d rattachées, %d FM sans nom, %d doublons à vérifier",
+                         len(res["added"]), len(res["linked"]), len(res["unnamed"]), len(dups))
+            except Exception as e:  # pragma: no cover
+                log.exception("tout scanner")
+                scan_all_state["report"] = {"at": time.time(), "error": str(e)}
+            finally:
+                scan_all_state.update(running=False, step="")
+        threading.Thread(target=run, daemon=True).start()
+        time.sleep(0.2)
+        return scan_all_state
+
+    @app.get("/api/radio/scan-all")
+    def radio_scan_all_state():
+        return {**scan_all_state, "dab": {k: dab.scan_state.get(k) for k in ("done", "total", "channel")},
+                "fm": {k: sdr.fm_scan_state.get(k) for k in ("done", "total", "step")}}
 
     # ------------------------------------------------------------ sources d'une radio
     @app.get("/api/stations/{sid}/sources")

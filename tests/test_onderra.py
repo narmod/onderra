@@ -645,3 +645,27 @@ def test_scan_results_persist(client):
     dab.scan_state["found"] = []  # redémarrage : la mémoire est vide, la base garde la liste
     assert client.get("/api/directory", params={"kind": "dab"}).json()[0]["name"] == "NOVA"
     dab.scan_state["found"] = []
+
+
+def test_scan_all(client, monkeypatch):
+    from onderra import dab, sdr
+    client.post("/api/stations", json={"id": "sud", "name": "Sud Radio", "url": "http://x/sud.mp3"})
+    def fake_dab(base, chans):
+        dab.scan_state.update(found=[{"channel": "6A", "sid": "0xf2", "name": "SUD RADIO", "url": "dab://6A/0xf2", "ensemble": "Lyon"},
+                                     {"channel": "6A", "sid": "0xf3", "name": "NOVA", "url": "dab://6A/0xf3", "ensemble": "Lyon"}])
+    def fake_fm(stop):
+        sdr.fm_scan_state.update(found=[{"freq": 97.3, "name": "", "url": "fm://97.3"}])
+    monkeypatch.setattr(dab, "scan", fake_dab)
+    monkeypatch.setattr(sdr, "fm_scan", fake_fm)
+    monkeypatch.setattr("shutil.which", lambda n: "/bin/true")
+    assert client.post("/api/radio/scan-all", json={}).status_code == 200
+    for _ in range(50):
+        st = client.get("/api/radio/scan-all").json()
+        if not st["running"] and st["report"]:
+            break
+        time.sleep(0.1)
+    r = st["report"]
+    assert r["added"] == ["NOVA"] and r["linked"] == ["SUD RADIO → Sud Radio"] and r["unnamed"] == ["FM 97.3"]
+    assert client.core.db.one("SELECT favorite FROM stations WHERE id='dab-6A-f3'")["favorite"] == 0
+    dab.scan_state["found"] = []; sdr.fm_scan_state["found"] = []
+    client.core.db.x("DELETE FROM kv WHERE k LIKE 'scan_found:%'")

@@ -1158,7 +1158,8 @@ views.admin = async (v, focus) => {
     ${dupHtml}
     ${guideLogHtml(glog)}
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
-      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button></div></div>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small" data-scanall>Tout scanner</button><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button></div></div>
+      <div id="scanall"></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Mot de passe administrateur</h3></div>
     <div class="adm-box"><p class="muted" style="font-size:14px;margin:0 0 12px">${status.password ? "Un mot de passe protège l'administration et les réglages. L'écoute et les enregistrements restent libres." : "Facultatif. Sans mot de passe, tout le monde sur le réseau (et dans Home Assistant) peut changer les réglages et les grilles."}</p>
@@ -1181,6 +1182,13 @@ views.admin = async (v, focus) => {
       try { for (const o of ids.slice(1)) await api(`stations/${encodeURIComponent(ids[0])}/merge`, { method: "POST", body: { other: o } }); toast("Fiches rassemblées"); S.stations = await api("stations"); }
       catch (err) { toast(err.message); }
       return reload();
+    }
+    if ((b = t.closest("[data-scanall]"))) {
+      if (!confirm("Tout scanner : recherche DAB+ puis FM (10 à 15 minutes, la clé ne sert qu'à ça pendant ce temps), puis ajout des radios trouvées. Une radio déjà connue reçoit seulement la nouvelle source. Lancer ?")) return;
+      const fav = confirm("Mettre les nouvelles radios dans « Mes radios » (écran d'accueil) ?\n\nOK = oui ; Annuler = elles restent dans Explorer (filtres DAB+ / FM), à ajouter une par une avec l'étoile.");
+      b.disabled = true;
+      try { await api("radio/scan-all", { method: "POST", body: { favorite: fav } }); } catch (err) { toast(err.message); }
+      b.disabled = false; return scanAllPanel(v);
     }
     if ((b = t.closest("[data-dabscan]"))) { b.disabled = true; try { await api("dab/scan", { method: "POST", body: {} }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
     if ((b = t.closest("[data-fmscan]"))) { b.disabled = true; try { await api("fm/scan", { method: "POST" }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
@@ -1212,9 +1220,24 @@ views.admin = async (v, focus) => {
     if ((b = t.closest("[data-admlogout]"))) { await api("admin/logout", { method: "POST" }).catch(() => {}); localStorage.removeItem("onderra-admin"); toast("Déconnecté"); location.hash = "#/"; }
   };
   if (focus) { const g = data.stations.find((x) => x.id === focus); if (g) guideEditor(g, data, reload); }
-  dabPanel(v);
+  dabPanel(v); scanAllPanel(v);
 };
 
+async function scanAllPanel(v) {
+  const box = $("#scanall", v); if (!box) return;
+  const st = await api("radio/scan-all").catch(() => null); if (!st) return;
+  const r = st.report;
+  let html = "";
+  if (st.running) html = `<p style="margin:8px 0"><b>Tout scanner…</b> ${esc(st.step)}${st.step.startsWith("Recherche DAB") && st.dab.total ? ` (canal ${esc(st.dab.channel || "")}, ${st.dab.done}/${st.dab.total})` : st.step.startsWith("Recherche FM") && st.fm.total ? ` (${st.fm.done}/${st.fm.total})` : ""}</p>`;
+  else if (r) html = `<div class="adm-box" style="margin:8px 0;font-size:14px"><b>Dernier « Tout scanner »</b> · ${dayLabel(r.at)} ${hm(r.at)}${r.minutes ? ` · ${r.minutes} min` : ""}<br>
+    ${r.error && !r.added ? `<span style="color:var(--accent2)">${esc(r.error)}</span>` : `${r.dab ?? 0} radios DAB+ et ${r.fm ?? 0} FM captées · <b>${(r.added || []).length} ajoutées</b> · <b>${(r.linked || []).length} rattachées</b> à une fiche existante${(r.unnamed || []).length ? ` · ${r.unnamed.length} FM sans nom RDS laissées de côté` : ""}${(r.duplicates || []).length ? ` · <span style="color:var(--accent2)">${r.duplicates.length} doublon(s) à vérifier ci-dessous</span>` : ""}
+    ${(r.linked || []).length ? `<details style="margin-top:6px"><summary class="link" style="cursor:pointer">Rattachées</summary><small>${r.linked.map(esc).join("<br>")}</small></details>` : ""}
+    ${(r.added || []).length ? `<details><summary class="link" style="cursor:pointer">Ajoutées</summary><small>${r.added.map(esc).join(", ")}</small></details>` : ""}`}</div>`;
+  if (html !== box._html) { box.innerHTML = html; box._html = html; }
+  if (st.running) setTimeout(() => { if (document.body.contains(box)) { scanAllPanel(v); dabPanel(v); } }, 4000);
+  else if (box._wasRunning) { box._wasRunning = false; views.admin(v); return; }
+  box._wasRunning = st.running;
+}
 async function dabPanel(v) {
   const box = $("#dabbox", v); if (!box) return;
   const [st, sc, fm] = await Promise.all([api("dab/status").catch((e) => ({ ok: false, error: e.message })), api("dab/scan"), api("fm/scan").catch(() => ({ running: false }))]);
