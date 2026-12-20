@@ -464,3 +464,51 @@ main { padding: 16px 16px calc(var(--tabs-h) + var(--mini-h) + 30px + var(--safe
 .adm-items small { color: var(--muted); grid-column: 2; }
 @media (max-width: 600px) { .adm-row { flex-wrap: wrap; } .adm-act { width: 100%; justify-content: flex-start; padding-left: 54px; } .adm-items div { grid-template-columns: 96px 1fr; } }
 .adm-scraper .hint { font-size: 12.5px; color: var(--muted); }
+
+/* Vue Semaine : calendrier d'une radio */
+.wtabs { margin: 4px 0 10px; }
+.wk { position: relative; max-height: min(72vh, 900px); overflow: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--card); margin-bottom: 10px; overscroll-behavior: contain; }
+.wkin { display: grid; grid-template-columns: 52px repeat(7, minmax(112px, 1fr)); min-width: 100%; }
+.wax { position: sticky; left: 0; z-index: 5; background: var(--bg2); border-right: 1px solid var(--line); }
+.wat { position: relative; }
+.wat span { position: absolute; right: 6px; transform: translateY(-50%); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wat span:first-child { transform: none; }
+.wch { position: sticky; top: 0; z-index: 4; height: 46px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  width: 100%; background: var(--bg2); border: 0; border-bottom: 1px solid var(--line); color: var(--text); font: inherit; cursor: pointer; }
+.wax .wch { z-index: 6; cursor: default; }
+.wch span { font-size: 11.5px; color: var(--muted); text-transform: capitalize; }
+.wch b { font-size: 17px; line-height: 1.1; }
+.wcol.today .wch b { color: var(--accent-ink); background: var(--accent); border-radius: 999px; min-width: 28px; padding: 0 6px; }
+.wcol { border-right: 1px solid var(--line); min-width: 0; }
+.wcol:last-child { border-right: 0; }
+.wct { position: relative; background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 53px, var(--line) 53px, var(--line) 54px); }
+.wcol.today .wct { background-color: color-mix(in srgb, var(--accent) 5%, transparent); }
+.wb { position: absolute; left: 3px; right: 3px; display: flex; flex-direction: column; gap: 1px; padding: 3px 6px; margin: 0; overflow: hidden; text-align: left;
+  border: 1px solid var(--line); border-left: 3px solid color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: 7px; background: var(--card2); color: var(--text); font: inherit; cursor: pointer; }
+.wb b { font-size: 12.5px; font-weight: 600; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.wb small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb.tiny { flex-direction: row; align-items: center; padding: 0 6px; }
+.wb.tiny b { -webkit-line-clamp: 1; font-size: 11px; font-weight: 500; }
+.wb:hover, .wb:focus-visible { border-color: var(--accent); outline: none; z-index: 2; }
+.wb.now { background: color-mix(in srgb, var(--accent) 22%, var(--card2)); border-left-color: var(--accent); }
+.wb.past { opacity: .55; }
+.wb.past.replay { opacity: .8; }
+.wb.mine { border-left-color: var(--accent2); }
+.wb.dim { opacity: .2; }
+.wnow { position: absolute; left: 0; right: 0; height: 2px; background: var(--accent2); z-index: 3; pointer-events: none; box-shadow: 0 0 6px var(--accent2); }
+.wnow::before { content: ""; position: absolute; left: -4px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent2); }
+
+/* Vue Mois */
+.mc { min-height: 92px; padding: 6px 7px; gap: 3px; }
+.mc b { font-size: 14px; }
+.mc .mi { font-size: 12px; display: flex; align-items: center; gap: 4px; color: var(--text); }
+.mc .mi.mine em { color: var(--accent2); }
+.mc .ml { width: 14px; height: 14px; flex: 0 0 14px; border-radius: 4px; font-size: 7px; display: inline-grid; place-items: center; background: var(--card2) center/cover; }
+.mc .mlogos { margin-top: auto; display: flex; flex-wrap: wrap; gap: 3px; }
+@media (max-width: 600px) {
+  .mc { min-height: 64px; padding: 4px; }
+  .mc .mi { display: none; }
+  .mc .mi.mine { display: flex; font-size: 0; }
+  .mc .mi.mine em { display: none; }
+  .mc .mlogos .ml { width: 10px; height: 10px; flex-basis: 10px; font-size: 0; }
+}

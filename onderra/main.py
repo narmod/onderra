@@ -162,7 +162,7 @@ class App:
                                 self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image,artist_image) "
                                           "VALUES(?,?,?,?,?)", (sid, now, title, cover, artist_img))
                 self.db.x("DELETE FROM nowplaying WHERE at < ?", (now - 2 * 86400,))
-                self.db.x("DELETE FROM guide WHERE end < ?", (now - 2 * 86400,))
+                self.db.x("DELETE FROM guide WHERE end < ?", (now - 8 * 86400,))  # vue Semaine complète
             except Exception:
                 log.exception("tâche de fond")
             self._stop.wait(10)

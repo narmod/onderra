@@ -706,6 +706,56 @@ function timeline(g, stations) {
     <p class="muted" style="font-size:13px">Touche une émission pour l'écouter, la reprendre au début ou l'enregistrer. Les flèches avancent de 3 h.</p>`;
 }
 
+const WK_PX = 54; // pixels par heure dans la vue Semaine
+function weekGrid(g, stations, r, sel) {
+  const t = now();
+  const list = g.stations.map((gs) => stations.find((s) => s.id === gs.station.id) || gs.station);
+  if (!list.length) return "";
+  if (!list.some((s) => s.id === GF.weekSt)) GF.weekSt = list[0].id;
+  const gs = g.stations.find((x) => x.station.id === GF.weekSt);
+  const st = list.find((s) => s.id === GF.weekSt);
+  const first = st.buffer && st.buffer.first;
+  const tabs = list.length > 1 ? `<div class="chips wtabs">${list.map((s) => `<button class="chip stchip ${s.id === st.id ? "on" : ""}" data-wkst="${esc(s.id)}">${logo(s, "cl")}${esc(s.name)}</button>`).join("")}</div>` : "";
+  const hours = Array.from({ length: 24 }, (_, h) => `<span style="top:${h * WK_PX}px">${pad(h)}:00</span>`).join("");
+  const cols = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(r.from); d.setDate(d.getDate() + i);
+    const a = d.getTime() / 1000, b = a + 86400;
+    const today = isoDate(d) === isoDate(new Date());
+    let its = gs.items.filter((it) => it.end > a && it.start < b);
+    // une émission perso qui recouvre une émission de la grille : on marque celle de la grille au lieu de doubler
+    const grid = its.filter((it) => it.kind !== "mine");
+    its = its.filter((it) => {
+      if (it.kind !== "mine" || grid.includes(it)) return true;
+      const twin = grid.find((x) => Math.min(x.end, it.end) - Math.max(x.start, it.start) > 0.5 * (it.end - it.start));
+      if (twin) { twin.mineTwin = true; return false; }
+      return true;
+    });
+    const blocks = its.map((it) => {
+      const top = (Math.max(it.start, a) - a) / 3600 * WK_PX, hgt = Math.max(14, (Math.min(it.end, b) - Math.max(it.start, a)) / 3600 * WK_PX - 2);
+      const cls = it.end < t ? "past" : it.start <= t ? "now" : "";
+      const replay = it.end < t && first && it.start >= first - 60;
+      const dim = !itemMatches(it, st);
+      const data = esc(JSON.stringify({ station: st.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, hosts: it.hosts || null, description: it.description || null, image: it.image || null, show_id: it.show_id || null }));
+      const sub = hgt >= 34 ? `<small>${hm(it.start)}–${hm(it.end)}${hgt >= 52 && (it.hosts || it.subtitle) ? " · " + esc(it.hosts || it.subtitle) : ""}</small>` : "";
+      return `<button class="wb ${cls} ${dim ? "dim" : ""} ${replay ? "replay" : ""} ${it.kind === "mine" || it.mineTwin ? "mine" : ""} ${hgt < 26 ? "tiny" : ""}" style="top:${top}px;height:${hgt}px" data-prog='${data}' title="${esc(hm(it.start) + " " + it.title)}"><b>${esc(it.title)}</b>${sub}</button>`;
+    }).join("");
+    const nowLine = t >= a && t < b ? `<i class="wnow" style="top:${(t - a) / 3600 * WK_PX}px"></i>` : "";
+    cols.push(`<div class="wcol ${today ? "today" : ""}"><button class="wch" data-gopen="${isoDate(d)}"><span>${d.toLocaleDateString("fr-FR", { weekday: "short" })}</span><b>${d.getDate()}</b></button>
+      <div class="wct" style="height:${24 * WK_PX}px">${blocks}${nowLine}</div></div>`);
+  }
+  const empty = !gs.items.length ? `<div class="empty" style="margin-bottom:12px"><b>Pas de grille pour ${esc(st.name)} cette semaine</b>Réglez sa source dans <a href="#/admin/${encodeURIComponent(st.id)}" style="color:var(--accent)">Administration</a> ou ajoutez vos émissions.</div>` : "";
+  setTimeout(() => {
+    const sc = $(".wk"); if (!sc) return;
+    const h = new Date().getHours();
+    const inWeek = !!$(".wcol.today", sc);
+    sc.scrollTop = Math.max(0, (inWeek ? h - 1 : 6) * WK_PX);
+    const td = $(".wcol.today", sc); if (td && sc.scrollWidth > sc.clientWidth) sc.scrollLeft = Math.max(0, td.offsetLeft - 60);
+  }, 0);
+  return `${tabs}${empty}<div class="wk"><div class="wkin"><div class="wax"><div class="wch"></div><div class="wat" style="height:${24 * WK_PX}px">${hours}</div></div>${cols.join("")}</div></div>
+    <p class="muted" style="font-size:13px">Une radio à la fois : changez-la avec les onglets. Touchez une émission pour l'écouter ou l'enregistrer, un jour pour sa grille complète.</p>`;
+}
+
 views.guide = async (v) => {
   const stations = await api("stations");
   S.stations = stations;
@@ -759,16 +809,7 @@ views.guide = async (v) => {
   } else if (GF.view === "day") {
     body = all.length ? `<div class="list">${all.map(([it, st]) => progBtn(it, st, { withStation: true })).join("")}</div>` : "";
   } else if (GF.view === "week") {
-    const cols = [];
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(r.from); d.setDate(d.getDate() + i);
-      const a = d.getTime() / 1000, b = a + 86400;
-      const its = all.filter(([it]) => it.start >= a && it.start < b);
-      const today = isoDate(d) === isoDate(new Date());
-      cols.push(`<div class="wday ${today ? "today" : ""}"><button class="wh" data-gopen="${isoDate(d)}">${d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric" })}</button>
-        ${its.length ? `<div class="list">${its.map(([it, st]) => progBtn(it, st, { withStation: sel.length > 1 })).join("")}</div>` : '<div class="muted wnone">Rien de prévu</div>'}</div>`);
-    }
-    body = `<div class="week">${cols.join("")}</div>`;
+    body = weekGrid(g, stations, r, sel);
   } else {
     const lead = (r.from.getDay() + 6) % 7;
     const cells = DAYS.map((d) => `<div class="mh">${d}</div>`);
@@ -779,12 +820,15 @@ views.guide = async (v) => {
       const its = all.filter(([it]) => it.start >= a && it.start < b);
       const pick = filtered ? its : its.filter(([it]) => it.kind === "mine" || it.favorite);
       const today = isoDate(d) === isoDate(new Date());
+      const sts = [...new Map(g.stations.filter((gs) => gs.items.some((it) => it.start >= a && it.start < b && it.kind !== "mine"))
+        .map((gs) => [gs.station.id, stations.find((s) => s.id === gs.station.id) || gs.station])).values()];
       cells.push(`<button class="mc ${today ? "today" : ""} ${b < t ? "past" : ""}" data-gopen="${isoDate(d)}"><b>${i + 1}</b>
-        ${pick.slice(0, 3).map(([it, st]) => `<span class="mi"><em>${hm(it.start)}</em> ${esc(it.title)}</span>`).join("")}
-        ${pick.length > 3 ? `<span class="mi more">+${pick.length - 3}</span>` : !pick.length && its.length ? `<span class="mi more">${its.length} émissions</span>` : ""}</button>`);
+        ${pick.slice(0, 3).map(([it, st]) => `<span class="mi ${it.kind === "mine" ? "mine" : ""}">${logo(st, "ml")}<em>${hm(it.start)}</em> ${esc(it.title)}</span>`).join("")}
+        ${pick.length > 3 ? `<span class="mi more">+${pick.length - 3} autres</span>` : ""}
+        ${sts.length ? `<span class="mlogos" title="${sts.length} radio(s) avec une grille">${sts.slice(0, 8).map((st) => logo(st, "ml")).join("")}</span>` : ""}</button>`);
     }
     body = `<div class="month">${cells.join("")}</div>
-      <p class="muted" style="font-size:13px">${filtered ? "Émissions correspondant aux filtres." : "Vos émissions préférées ; utilisez un thème ou la recherche pour en voir d'autres."} Les grilles des radios ne sont publiées que quelques jours à l'avance.</p>`;
+      <p class="muted" style="font-size:13px">${filtered ? "Émissions correspondant aux filtres." : "En clair : vos émissions et enregistrements. Les petits logos : les radios dont la grille est connue ce jour-là."} Touchez un jour pour voir toute sa grille. Les radios ne publient leur grille que quelques jours à l'avance.</p>`;
   }
   if (favs.length && !body.replace(/<[^>]+>/g, "").trim() && GF.view !== "month") body = `<div class="empty"><b>Rien ne correspond</b>Changez les filtres ou la période.</div>`;
   v.innerHTML = `${head}${body}
@@ -1377,6 +1421,7 @@ function bind() {
     if ((b = t.closest("[data-gview]"))) { GF.view = b.dataset.gview; saveGF(); route(); return; }
     if ((b = t.closest("[data-gshift]"))) { guideShift(+b.dataset.gshift); return; }
     if ((b = t.closest("[data-gtoday]"))) { GF.date = null; GF.hourOff = 0; route(); return; }
+    if ((b = t.closest("[data-wkst]"))) { GF.weekSt = b.dataset.wkst; saveGF(); route(); return; }
     if ((b = t.closest("[data-gopen]"))) { GF.view = "day"; GF.date = b.dataset.gopen; saveGF(); route(); return; }
     if ((b = t.closest("[data-gst]"))) { const id = b.dataset.gst; GF.stations = !id ? [] : GF.stations.includes(id) ? GF.stations.filter((x) => x !== id) : [...GF.stations, id]; saveGF(); route(); return; }
     if ((b = t.closest("[data-gth]"))) { const k = b.dataset.gth; GF.themes = !k ? [] : GF.themes.includes(k) ? GF.themes.filter((x) => x !== k) : [...GF.themes, k]; saveGF(); route(); return; }
