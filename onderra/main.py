@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import multisource, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
+from . import multisource, myradio, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -51,6 +51,7 @@ DEFAULTS = {
 class App:
     def __init__(self, data: Path):
         self.data = data
+        self.port = int(os.environ.get("PORT") or 8790)
         self.db = DB(data / "onderra.db")
         if not self.db.get("feed_token"):
             self.db.set("feed_token", secrets.token_urlsafe(12))
@@ -1093,7 +1094,28 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             logo = st.get("logo") or st.get("favicon") or ""
             lines.append(f'#EXTINF:-1 tvg-logo="{logo}",{st["name"]}')
             lines.append(f"{base}/api/stations/{st['id']}/stream.ts")
+        for r in myradio.load(db):
+            lines.append(f'#EXTINF:-1,{r["name"]}')
+            lines.append(f"{base}/api/myradio/{r['id']}/stream.mp3")
         return Response("\n".join(lines) + "\n", media_type="audio/x-mpegurl")
+
+    # ------------------------------------------------------------ Ma radio
+    @app.get("/api/myradio")
+    def myradio_list():
+        return [{**r, "queue": myradio.resolve(db, r)} for r in myradio.load(db)]
+
+    @app.put("/api/myradio")
+    def myradio_put(radios: list[dict] = Body(...)):
+        myradio.save(db, radios)
+        return myradio_list()
+
+    @app.get("/api/myradio/{rid}/stream.mp3")
+    def myradio_stream(rid: str):
+        r = myradio.get(db, rid)
+        if not r:
+            raise HTTPException(404)
+        from fastapi.responses import StreamingResponse
+        return StreamingResponse(myradio.stream(core, r), media_type="audio/mpeg", headers={"Cache-Control": "no-cache"})
 
     # ------------------------------------------------------------ Music Assistant (via Home Assistant)
     def ha_call(method: str, path: str, body: dict | None = None):

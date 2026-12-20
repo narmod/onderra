@@ -566,3 +566,24 @@ def test_mytuner_logo_and_hidden_duplicate(client):
     client.post("/api/stations", json={"id": "c1", "name": "Radio Courtoisie", "url": "https://x/c.mp3"})
     client.post("/api/stations", json={"id": "c2", "name": "Radio Courtoisie", "url": "http://x/c.mp3", "favorite": False, "separate": True})
     assert [s["id"] for s in client.get("/api/stations-duplicates").json()[0]] == ["c1", "c2"]
+
+
+def test_myradio(client):
+    db = client.core.db
+    client.post("/api/stations", json={"id": "s1", "name": "Radio Un", "url": "http://x/1.mp3"})
+    now = time.time()
+    sid = db.x("INSERT INTO shows(station_id,title,days,start,duration,record,created) VALUES('s1','Le Débat','0123456','08:00',60,1,?)", (now,))
+    old = db.x("INSERT INTO recordings(station_id,show_id,title,start,end,status,file,created) VALUES('s1',?,'Le Débat',?,?,'done','a.m4a',?)", (sid, now - 90000, now - 86400, now))
+    new = db.x("INSERT INTO recordings(station_id,show_id,title,start,end,status,file,created) VALUES('s1',?,'Le Débat',?,?,'done','b.m4a',?)", (sid, now - 3600, now, now))
+    pid = db.x("INSERT INTO podcasts(feed_url,title) VALUES('http://f','Mon podcast')")
+    db.x("INSERT INTO episodes(podcast_id,guid,title,published,audio_url) VALUES(?,'g1','Ép. 1',?,'http://a/1.mp3')", (pid, now - 10))
+    r = client.put("/api/myradio", json=[{"name": "Matin", "items": [
+        {"type": "show", "show_id": sid}, {"type": "podcast", "podcast_id": pid}, {"type": "live", "station_id": "s1", "minutes": 15},
+        {"type": "bidon"}]}]).json()
+    q = r[0]["queue"]
+    assert [e["kind"] for e in q] == ["rec", "episode", "live"] and q[0]["key"] == f"rec:{new}"
+    # la dernière émission déjà écoutée : on prend la précédente non écoutée
+    client.put("/api/progress", json={"item": f"rec:{new}", "position": 3600, "duration": 3600, "done": 1})
+    q = client.get("/api/myradio").json()[0]["queue"]
+    assert q[0]["key"] == f"rec:{old}"
+    assert "/api/myradio/" in client.get("/stations.m3u").text

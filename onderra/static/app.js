@@ -111,6 +111,7 @@ const P = {
   },
 
   async playStation(st, { at = null, open = false, fresh = false } = {}) {
+    if (!this._qplay) this.endQueue();
     // zapping : on note où l'on quitte la radio en cours, pour y revenir au même endroit
     if (this.isLive() && this.cur.id !== st.id) this.left[this.cur.id] = { wall: this.wall(), at: now(), station: this.cur.station };
     const back = this.left[st.id];
@@ -188,6 +189,7 @@ const P = {
 
   playFile(item) {
     // item : {kind:'episode'|'rec', url, title, sub, art, key, duration, position}
+    if (!this._qplay) this.endQueue();
     this.stop(false);
     this.cur = item; this.mode = "file";
     const a = audio(); a.src = item.url;
@@ -200,6 +202,36 @@ const P = {
   },
 
   destroyHls() { if (this.hls) { this.hls.destroy(); this.hls = null; } },
+  // ---- Ma radio : file d'éléments enchaînés
+  queue: null, qi: 0, qTimer: null, qName: "",
+  endQueue() { clearTimeout(this.qTimer); this.qTimer = null; this.queue = null; },
+  async playQueue(list, i = 0, name = "Ma radio") {
+    this.endQueue();
+    this.queue = list; this.qName = name;
+    return this.queueAt(i);
+  },
+  async queueAt(i) {
+    const q = this.queue; if (!q) return;
+    if (i >= q.length) { this.endQueue(); toast(`${this.qName} : fin du programme`); return; }
+    this.qi = i; clearTimeout(this.qTimer);
+    const e = q[i], tag = `${this.qName} · ${i + 1}/${q.length}`;
+    this._qplay = true;
+    try {
+      if (e.kind === "live") {
+        const st = S.stations.find((x) => x.id === e.station_id) || (await api("stations?all=true")).find((x) => x.id === e.station_id);
+        if (!st) return this.queueAt(i + 1);
+        await this.playStation(st, { fresh: true });
+        this.qTimer = setTimeout(() => this.queueAt(i + 1), e.minutes * 60000);
+        toast(`${tag} : ${st.name} en direct ${e.minutes} min`);
+      } else {
+        this.playFile({ ...e, sub: `${tag} · ${e.sub || ""}` });
+        const a = audio(); a.volume = 0; let v = 0;
+        const fade = setInterval(() => { v = Math.min(1, v + 0.1); a.volume = v; if (v >= 1) clearInterval(fade); }, 120);
+      }
+    } finally { this._qplay = false; }
+  },
+  queueNext() { if (this.queue) this.queueAt(this.qi + 1); },
+
   stop(clear = true) {
     this.saveProgress(true);
     this.destroyHls();
@@ -1412,8 +1444,13 @@ views.library = async (v) => {
   const done = recs.filter((r) => r.status === "done" || r.status === "failed");
   const upcoming = recs.filter((r) => ["scheduled", "recording", "exporting"].includes(r.status)).sort((a, b) => a.start - b.start);
   const feed = `${location.origin}${location.pathname.replace(/\/$/, "")}/feed/${S.feedToken}/recordings.xml`.replace(/([^:])\/\//g, "$1/");
-  const tabs = [["done", `Enregistrées (${done.length})`], ["upcoming", `Programmées (${upcoming.length})`], ["shows", `Préférées (${shows.length})`]];
+  const tabs = [["done", `Enregistrées (${done.length})`], ["upcoming", `Programmées (${upcoming.length})`], ["shows", `Préférées (${shows.length})`], ["myradio", "Ma radio"]];
   let body = "";
+  if (libTab === "myradio") {
+    v.innerHTML = `<div class="section-head"><h2>Mes émissions</h2></div>
+      <div class="chips">${tabs.map(([k, n]) => `<button class="chip ${libTab === k ? "on" : ""}" data-libtab="${k}">${n}</button>`).join("")}</div><div id="myradio"><div class="spinner"></div></div>`;
+    return myRadioView($("#myradio", v), { recs: done.filter((r) => r.status === "done"), shows, stations: S.stations });
+  }
   if (libTab === "done") {
     body = done.length ? `<div class="list">${done.map((r) => {
       const pr = r.progress, pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
@@ -1444,6 +1481,86 @@ views.library = async (v) => {
       <div class="row" style="margin-top:10px"><a class="btn small" href="${esc(feed.replace(/^https?:/, "podcast:"))}">Ouvrir dans Podcasts</a><button class="btn ghost small" data-copy="${esc(feed)}">Copier le lien</button></div></section>
     ${storage ? `<p class="muted" style="font-size:13px">Espace utilisé : enregistrements ${bytes(storage.recordings)}, tampon ${bytes(storage.buffer)}, libre ${bytes(storage.free)}.</p>` : ""}`;
 };
+
+// ---- Ma radio
+const MR = { radios: [], ctx: null };
+const fmtDur = (sec) => sec ? human(sec) : "";
+async function myRadioView(box, ctx) {
+  MR.ctx = ctx; MR.box = box;
+  try { MR.radios = await api("myradio"); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (!MR.radios.length) MR.radios = [{ id: "", name: "Ma radio", skip_heard: true, items: [], queue: [] }];
+  const label = (it) => {
+    if (it.type === "rec") { const r = ctx.recs.find((x) => x.id === it.id); return ["Enregistrement", r ? r.title : `n° ${it.id} (effacé)`]; }
+    if (it.type === "show") { const s = ctx.shows.find((x) => x.id === it.show_id); return ["Dernière émission", s ? `${s.title} · ${s.station_name || ""}` : "émission retirée"]; }
+    if (it.type === "podcast") { const p = (MR.pods || []).find((x) => x.id === it.podcast_id); return ["Dernier épisode", p ? p.title : `podcast n° ${it.podcast_id}`]; }
+    if (it.type === "episode") return ["Épisode", it.guid];
+    if (it.type === "live") { const st = ctx.stations.find((x) => x.id === it.station_id); return ["Direct", `${st ? st.name : it.station_id} · ${it.minutes} min`]; }
+    return ["?", ""];
+  };
+  if (!MR.pods) MR.pods = await api("podcasts").catch(() => []);
+  const base = (S.settings.base_url || location.origin + location.pathname.replace(/\/$/, "")).replace(/\/$/, "");
+  box.innerHTML = MR.radios.map((r, ri) => {
+    const total = r.queue.reduce((a, e) => a + (e.duration || 0), 0);
+    return `<section class="section mr"><div class="section-head"><h2>${esc(r.name)}</h2>
+      <div class="row" style="gap:6px"><button class="btn small" data-mrplay="${ri}" ${r.queue.length ? "" : "disabled"}>${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:15px;height:15px"')} Écouter</button>
+      <button class="btn ghost small" data-mrname="${ri}">Renommer</button></div></div>
+      <p class="muted" style="font-size:13px;margin:-4px 2px 10px">${r.queue.length} élément(s) prêt(s) à jouer${total ? " · " + fmtDur(total) : ""}. Joués à la suite, dans cet ordre, quelle que soit l'heure de diffusion d'origine.</p>
+      <div class="list">${r.items.map((it, i) => { const [k, t] = label(it); return `<div class="item"><div class="thumb" style="font-size:10px;text-align:center">${esc(k)}</div><div class="txt"><b>${esc(t)}</b></div>
+        <div class="acts"><button data-mrmove="${ri}:${i}:-1" aria-label="Monter" ${i ? "" : "disabled"}>↑</button><button data-mrmove="${ri}:${i}:1" aria-label="Descendre" ${i < r.items.length - 1 ? "" : "disabled"}>↓</button><button data-mrdel="${ri}:${i}" aria-label="Retirer">${ICON.trash}</button></div></div>`; }).join("") || '<div class="empty">Programme vide : ajoutez des émissions, des podcasts ou un direct.</div>'}</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn ghost small" data-mradd="${ri}">${ICON.plus} Ajouter</button><button class="btn ghost small" data-mrauto="${ri}">Remplir automatiquement</button>
+        <label class="muted" style="font-size:13px;display:flex;gap:6px;align-items:center;flex-basis:100%"><input type="checkbox" data-mrskip="${ri}" ${r.skip_heard ? "checked" : ""}> sauter ce qui est déjà écouté</label>
+        ${r.id ? `<button class="btn ghost small" data-mrdelradio="${ri}">Supprimer cette radio</button>` : ""}</div>
+      ${r.id ? `<p class="muted" style="font-size:12px;margin-top:10px">Flux continu pour Music Assistant, VLC ou les enceintes (aussi dans /stations.m3u) :</p><div class="code">${esc(base)}/api/myradio/${esc(r.id)}/stream.mp3</div>` : ""}
+    </section>`;
+  }).join("") + `<div class="row" style="margin-top:6px"><button class="btn ghost" data-mrnew>${ICON.plus} Nouvelle radio</button></div>`;
+  box.onclick = myRadioClick;
+}
+async function mrSave() {
+  try { MR.radios = await api("myradio", { method: "PUT", body: MR.radios.map(({ queue, ...r }) => r) }); } catch (e) { toast(e.message); }
+  myRadioView(MR.box, MR.ctx);
+}
+async function myRadioClick(e) {
+  const t = e.target; let b;
+  if ((b = t.closest("[data-mrplay]"))) { const r = MR.radios[+b.dataset.mrplay]; const fresh = (await api("myradio")).find((x) => x.id === r.id) || r; return P.playQueue(fresh.queue, 0, r.name).then(() => openPlayer()); }
+  if ((b = t.closest("[data-mrmove]"))) { const [ri, i, d] = b.dataset.mrmove.split(":").map(Number); const it = MR.radios[ri].items; [it[i], it[i + d]] = [it[i + d], it[i]]; return mrSave(); }
+  if ((b = t.closest("[data-mrdel]"))) { const [ri, i] = b.dataset.mrdel.split(":").map(Number); MR.radios[ri].items.splice(i, 1); return mrSave(); }
+  if ((b = t.closest("[data-mrskip]"))) { MR.radios[+b.dataset.mrskip].skip_heard = b.checked; return mrSave(); }
+  if ((b = t.closest("[data-mrnew]"))) { const n = prompt("Nom de la nouvelle radio", "Ma radio du matin"); if (!n) return; MR.radios.push({ name: n, skip_heard: true, items: [] }); return mrSave(); }
+  if ((b = t.closest("[data-mrname]"))) { const r = MR.radios[+b.dataset.mrname]; const n = prompt("Nom de la radio", r.name); if (!n) return; r.name = n; return mrSave(); }
+  if ((b = t.closest("[data-mrdelradio]"))) { const r = MR.radios[+b.dataset.mrdelradio]; if (!confirm(`Supprimer « ${r.name} » ? (les émissions et podcasts ne sont pas effacés)`)) return; MR.radios.splice(+b.dataset.mrdelradio, 1); return mrSave(); }
+  if ((b = t.closest("[data-mrauto]"))) {
+    const r = MR.radios[+b.dataset.mrauto];
+    const have = new Set(r.items.map((x) => JSON.stringify(x)));
+    const add = [...MR.ctx.shows.filter((s) => s.record).map((s) => ({ type: "show", show_id: s.id })), ...(MR.pods || []).map((p) => ({ type: "podcast", podcast_id: p.id }))]
+      .filter((x) => !have.has(JSON.stringify(x)));
+    if (!add.length) return toast("Rien de plus à ajouter : enregistrez des émissions ou abonnez-vous à des podcasts");
+    r.items.push(...add); toast(`${add.length} élément(s) ajouté(s)`); return mrSave();
+  }
+  if ((b = t.closest("[data-mradd]"))) return mrAddSheet(MR.radios[+b.dataset.mradd]);
+}
+function mrAddSheet(r) {
+  const c = MR.ctx;
+  const opt = (arr) => arr.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  sheet(`<h3>Ajouter à « ${esc(r.name)} »</h3>
+    <div class="field"><label>Type</label><select name="type">
+      <option value="show">La dernière émission enregistrée de…</option><option value="podcast">Le dernier épisode du podcast…</option>
+      <option value="rec">Un enregistrement précis</option><option value="live">Le direct d'une radio</option></select></div>
+    <div class="field" data-for="show"><select name="show">${opt(c.shows.map((s) => [s.id, `${s.title} · ${s.station_name || ""}`]))}</select>${c.shows.length ? "" : '<div class="hint">Aucune émission préférée : touchez une émission dans une grille pour l\'enregistrer chaque semaine.</div>'}</div>
+    <div class="field hidden" data-for="podcast"><select name="podcast">${opt((MR.pods || []).map((p) => [p.id, p.title]))}</select>${(MR.pods || []).length ? "" : '<div class="hint">Aucun podcast suivi (onglet Podcasts).</div>'}</div>
+    <div class="field hidden" data-for="rec"><select name="rec">${opt(c.recs.map((x) => [x.id, `${x.title} · ${x.station_name || ""} · ${dayLabel(x.start)}`]))}</select></div>
+    <div class="row hidden" data-for="live"><div class="field" style="flex:2"><select name="station">${opt(c.stations.map((x) => [x.id, x.name]))}</select></div>
+      <div class="field" style="flex:1"><select name="minutes">${opt([[10, "10 min"], [15, "15 min"], [30, "30 min"], [60, "1 h"], [120, "2 h"]])}</select></div></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" data-sheet-act="add">Ajouter</button></div>`, async (act, card) => {
+    if (act !== "add") return;
+    const g = (n) => card.querySelector(`[name=${n}]`).value, type = g("type");
+    const it = type === "show" ? { type, show_id: +g("show") } : type === "podcast" ? { type, podcast_id: +g("podcast") }
+      : type === "rec" ? { type, id: +g("rec") } : { type, station_id: g("station"), minutes: +g("minutes") };
+    if (Object.values(it).some((x) => x === 0 || Number.isNaN(x) || x === "")) return toast("Rien à choisir pour ce type");
+    r.items.push(it); closeSheet(); mrSave();
+  }, (card) => {
+    card.querySelector("[name=type]").onchange = (e) => card.querySelectorAll("[data-for]").forEach((d) => d.classList.toggle("hidden", d.dataset.for !== e.target.value));
+  });
+}
 
 // ---- Écouter sur… (Home Assistant / Music Assistant)
 async function openCast() {
@@ -1618,7 +1735,7 @@ function bind() {
   ["play", "pause", "playing"].forEach((ev) => a.addEventListener(ev, () => { if (ev !== "pause") P.setLoading(false); P.render(); }));
   a.addEventListener("waiting", () => P.setLoading(true));
   a.addEventListener("canplay", () => P.setLoading(false));
-  a.addEventListener("ended", () => { P.saveProgress(true); P.render(); });
+  a.addEventListener("ended", () => { P.saveProgress(true); P.render(); if (P.queue && P.cur && P.cur.kind !== "live") P.queueNext(); });
   a.addEventListener("error", () => {
     if (!P.cur) return;
     P.setLoading(false);
