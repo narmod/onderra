@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, APP_NAME, artwork, mytuner, rflive, sources, webgrids
+from . import __version__, APP_NAME, artwork, dab, mytuner, rflive, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -43,6 +43,7 @@ DEFAULTS = {
     "skin": "studio",
     "ha_url": "",               # Home Assistant, pour Music Assistant (ex. http://192.168.3.3:8123)
     "ha_token": "",             # jeton longue durée créé dans le profil HA
+    "dab_url": "http://onderra-dab:7979",  # récepteur DAB+ (clé RTL-SDR + welle-cli), facultatif
 }
 
 
@@ -63,6 +64,7 @@ class App:
             s = dict(DEFAULTS)
             s.update(self.db.get("settings", {}) or {})
             self._settings_cache = s
+            tuner.DAB["url"] = s.get("dab_url") or DEFAULTS["dab_url"]
         return self._settings_cache
 
     def save_settings(self, patch: dict) -> dict:
@@ -150,7 +152,23 @@ class App:
                                 cover, artist_img = artwork.track_art(tr["title"])
                             self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image,artist_image) "
                                       "VALUES(?,?,?,?,?)", (sid, now, tr["title"], cover, artist_img))
+                # DAB+ : texte défilant (DLS) du récepteur comme titre en cours
+                dab_tuners = {sid: dab.parse(t.url) for sid, t in self.tuners.tuners.items() if t.running() and dab.is_dab(t.url)}
+                if dab_tuners and now - last_icy.get("_dab", 0) > 30:
+                    last_icy["_dab"] = now
+                    try:
+                        svc = {s["sid"]: s for s in dab.services(dab.mux(tuner.DAB["url"]), "")}
+                    except Exception:
+                        svc = {}
+                    for sid, p in dab_tuners.items():
+                        title = (svc.get(p[1]) or {}).get("dls") if p else None
+                        if title:
+                            prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
+                            if not prev or prev["title"] != title:
+                                self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", (sid, now, title))
                 for sid, t in list(self.tuners.tuners.items()):
+                    if dab.is_dab(t.url):
+                        continue
                     if t.running() and now - last_icy.get(sid, 0) > 45:
                         last_icy[sid] = now
                         title = sources.icy_title(t.url)
@@ -595,6 +613,34 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         items = res["items"]
         return {"count": len(items), "pages": res["pages"],
                 "items": [{k: i.get(k) for k in ("start", "end", "title", "subtitle", "hosts")} for i in items[:60]]}
+
+    # ------------------------------------------------------------ tuner DAB+
+    @app.get("/api/dab/status")
+    def dab_status():
+        base = tuner.DAB["url"]
+        try:
+            m = dab.mux(base)
+        except Exception as e:
+            return {"url": base, "ok": False, "error": str(e) or e.__class__.__name__, "scan": dab.scan_state}
+        ens = m.get("ensemble") or {}
+        return {"url": base, "ok": True, "ensemble": dab._label(ens.get("label")), "channel": dab._current.get(base),
+                "snr": (m.get("demodulator") or {}).get("snr"), "services": dab.services(m, dab._current.get(base) or ""),
+                "scan": dab.scan_state}
+
+    @app.post("/api/dab/scan")
+    def dab_scan(request: Request, body: dict = Body(default={})):
+        require_admin(request)
+        if dab.scan_state["running"]:
+            return dab.scan_state
+        chans = [c.upper() for c in (body.get("channels") or []) if c and c.upper() in dab.CHANNELS] or None
+        threading.Thread(target=dab.scan, args=(tuner.DAB["url"], chans), daemon=True).start()
+        time.sleep(0.2)
+        return dab.scan_state
+
+    @app.get("/api/dab/scan")
+    def dab_scan_state():
+        mine = {r["url"] for r in db.q("SELECT url FROM stations WHERE url LIKE 'dab://%'")}
+        return {**dab.scan_state, "found": [{**f, "added": f["url"] in mine} for f in dab.scan_state["found"]]}
 
     # ------------------------------------------------------------ enregistrements
     @app.get("/api/recordings")

@@ -387,3 +387,31 @@ def test_mytuner_week():
     assert [i["title"] for i in items] == ["Le Grand Jury", "RTL Matin", "Les Nocturnes"]
     assert dt.datetime.fromtimestamp(items[1]["start"], tz) == dt.datetime(2026, 12, 21, 7, 0, tzinfo=tz)
     assert mytuner.guess("RTL") and not mytuner.guess("RTL2")
+
+
+def test_dab_parse_and_services():
+    from onderra import dab
+    assert dab.parse("dab://6A/0xF201") == ("6A", "0xf201") and dab.parse("http://x") is None
+    assert "5A" in dab.CHANNELS and "13F" in dab.CHANNELS and len(dab.CHANNELS) == 38
+    data = {"ensemble": {"label": {"label": "Lyon étendu"}},
+            "services": [{"sid": "0xF201", "label": {"label": "RTL     "}, "dls": {"label": "Les Grosses Têtes"},
+                          "components": [{"transportmode": "audio", "ascty": "HE-AACv2"}]},
+                         {"sid": "0xE0D1", "label": {"label": "Données"}, "components": [{"transportmode": "packetdata"}]}]}
+    got = dab.services(data, "6A")
+    assert got == [{"channel": "6A", "sid": "0xf201", "name": "RTL", "ensemble": "Lyon étendu",
+                    "url": "dab://6A/0xf201", "dls": "Les Grosses Têtes"}]
+
+
+def test_dab_one_multiplex_at_a_time(client, monkeypatch):
+    from onderra import dab
+    started = []
+    monkeypatch.setattr(dab, "resolve", lambda url, base: (started.append(url), "http://127.0.0.1:1/none")[1])
+    core = client.core
+    for sid, url in (("a", "dab://6A/0xf201"), ("b", "dab://6A/0xf202"), ("c", "dab://9B/0xf301")):
+        client.post("/api/stations", json={"id": sid, "name": sid, "url": url})
+    t = time.time()
+    core.tuners.want("a", "listen", t + 600)
+    core.tuners.want("b", "listen", t + 300)
+    core.tuners.want("c", "rec5", t + 900)   # un enregistrement passe devant
+    core.tuners.tick()
+    assert started == ["dab://9B/0xf301"]

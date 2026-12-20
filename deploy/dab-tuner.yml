@@ -1,0 +1,15 @@
+# Tuner DAB+ pour Onderra : à AJOUTER au compose d'Onderra (même réseau, Onderra le joint par http://onderra-dab:7979).
+# Prérequis sur la machine : clé RTL-SDR branchée, pilote TV du noyau désactivé :
+#   echo "blacklist dvb_usb_rtl28xxu" | sudo tee /etc/modprobe.d/rtlsdr-onderra.conf
+#   sudo modprobe -r dvb_usb_rtl28xxu rtl2832_sdr rtl2832   (ou débrancher/rebrancher la clé)
+# Retour arrière : retirer ce service et supprimer /etc/modprobe.d/rtlsdr-onderra.conf.
+services:
+  onderra-dab:
+    build: https://github.com/narmod/onderra.git#main:tuner
+    image: onderra-dab:local
+    container_name: onderra-dab
+    restart: unless-stopped
+    devices:
+      - /dev/bus/usb:/dev/bus/usb
+    environment:
+      - DAB_CHANNEL=6A     # bouquet de départ ; Onderra change de canal tout seul
