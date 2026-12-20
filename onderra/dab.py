@@ -104,7 +104,7 @@ def services(data: dict, channel: str) -> list[dict]:
 def scan(base: str, channels: list[str] | None = None, wait: float = 7.0) -> list[dict]:
     """Passe sur chaque canal et relève les radios trouvées (≈ 5 min pour toute la bande III)."""
     channels = channels or CHANNELS
-    scan_state.update(running=True, done=0, total=len(channels), found=[], error="", channel="")
+    scan_state.update(running=True, done=0, total=len(channels), found=[], error="", channel="", cancel=False)
     found: list[dict] = []
     from . import sdr
     builtin = base == sdr.ENGINE.base
@@ -119,6 +119,8 @@ def scan(base: str, channels: list[str] | None = None, wait: float = 7.0) -> lis
                 return []
         with _lock:
             for ch in channels:
+                if scan_state.get("cancel"):
+                    break
                 scan_state["channel"] = ch
                 try:
                     set_channel(base, ch)

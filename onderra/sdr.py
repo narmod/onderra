@@ -235,6 +235,20 @@ def parse_rtl_power(text: str) -> list[tuple[float, float]]:
     return sorted((f, sum(v) / len(v)) for f, v in acc.items())
 
 
+def scan_progress() -> str:
+    """« recherche FM en cours (10/35, ~3 min) » ou « recherche DAB+ en cours (canal 8B, 12/38) »."""
+    from . import dab
+    f, d = fm_scan_state, dab.scan_state
+    if f.get("running"):
+        left = max(0, (f.get("total") or 0) - (f.get("done") or 0))
+        per = 15 if "Deuxième" in (f.get("step") or "") else 8
+        return f"recherche FM en cours ({f.get('done', 0)}/{f.get('total', 0)}, ~{max(1, round(left * per / 60))} min)"
+    if d.get("running"):
+        left = max(0, (d.get("total") or 0) - (d.get("done") or 0))
+        return f"recherche DAB+ en cours (canal {d.get('channel') or '?'}, {d.get('done', 0)}/{d.get('total', 0)}, ~{max(1, round(left * 8 / 60))} min)"
+    return "recherche en cours"
+
+
 def read_rds(freq: float, seconds: int) -> tuple[str, str]:
     """Écoute une fréquence quelques secondes et renvoie (nom RDS le plus fréquent, code PI)."""
     if not shutil.which("redsea"):
@@ -264,7 +278,7 @@ def read_rds(freq: float, seconds: int) -> tuple[str, str]:
 def fm_scan(stop_tuners) -> list[dict]:
     """Repère les stations FM (rtl_power) puis lit leur nom RDS quelques secondes chacune."""
     st = fm_scan_state
-    st.update(running=True, step="Balayage de la bande FM", done=0, total=0, found=[], error="")
+    st.update(running=True, step="Balayage de la bande FM", done=0, total=0, found=[], error="", cancel=False)
     ENGINE.scanning = True
     found: list[dict] = []
     try:
@@ -279,8 +293,10 @@ def fm_scan(stop_tuners) -> list[dict]:
             return []
         peaks = find_peaks(parse_rtl_power(out), min_db=6.0, limit=FM_MAX)
         st.update(step="Lecture des noms RDS", total=len(peaks))
-        info: dict[float, tuple[str, str]] = {}
+        info: dict[float, tuple[str, str]] = {f: ("", "") for f in peaks}
         for f in peaks:
+            if st.get("cancel"):
+                break
             info[f] = read_rds(f, 8)
             found.append({"freq": f, "name": info[f][0], "url": f"fm://{f:.1f}", "pi": info[f][1]})
             st["found"] = list(found)
@@ -290,6 +306,8 @@ def fm_scan(stop_tuners) -> list[dict]:
         if again and shutil.which("redsea"):
             st.update(step="Deuxième lecture RDS des stations sans nom", done=0, total=len(again))
             for f in again:
+                if st.get("cancel"):
+                    break
                 info[f] = read_rds(f, 15)
                 for x in found:
                     if x["freq"] == f:

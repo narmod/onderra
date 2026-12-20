@@ -125,12 +125,23 @@ const P = {
     this.setLoading(true);
     try { this.buf = await api(`stations/${encodeURIComponent(st.id)}/tune`, { method: "POST" }); }
     catch (e) {
+      if (e.status === 409 && e.detail && e.detail.scan) {
+        this.setLoading(false); this.stop(true);
+        return sheet(`<h3>Clé radio occupée</h3><p style="font-size:15px">${esc(e.detail.message)}</p>
+          <p class="muted" style="font-size:13px">La clé ne capte qu'une chose à la fois. Les radios déjà trouvées sont gardées si vous arrêtez la recherche.</p>
+          <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn ghost" data-sheet-act="wait">Laisser finir</button><button class="btn" data-sheet-act="stop">Arrêter la recherche et écouter</button></div>`,
+          async (act) => { if (act === "wait") return closeSheet(); if (act !== "stop") return; await api("radio/scan-stop", { method: "POST" }).catch(() => {}); closeSheet(); toast("Arrêt de la recherche…"); setTimeout(() => P.playStation(st, { open: true }), 12000); });
+      }
       if (e.status === 409 && e.detail && e.detail.busy) { this.setLoading(false); this.stop(true); return keyBusy(st, e.detail); }
       toast(e.message);
     }
-    const ready = await this.waitBuffer(at ? 25 : 2.5);
+    // radio reçue par la clé (DAB+/FM) : pas de flux lisible directement par le navigateur, on attend le tampon
+    const air = !/^https?:/i.test(st.url || "") && !(st.sources || []).some((x) => x.kind === "web");
+    if (air && !at) toast(`Réglage de la clé radio (${(st.url || "").startsWith("fm:") ? "FM" : "DAB+"})…`);
+    const ready = await this.waitBuffer(at || air ? 25 : 2.5);
     if (this.cur?.id !== st.id) return;
     if (ready) { this.loadHls(at); if (resumed) toast(`Reprise là où vous l'aviez quittée (${hm(at)}) · DIRECT pour le direct`); }
+    else if (air) { this.setLoading(false); toast(this.buf?.error ? `Clé radio : ${this.buf.error}` : "La clé radio ne reçoit rien pour l'instant : réessayez dans un moment"); }
     else if (at) { toast("Ce moment n'est pas dans le tampon"); this.loadDirect(); }
     else this.loadDirect();
     this.loadHistory();
@@ -149,7 +160,10 @@ const P = {
   loadDirect() {
     // en attendant le tampon : flux d'origine, pour un démarrage immédiat
     this.mode = "direct";
-    const a = audio(); a.src = this.cur.station.url; a.playbackRate = 1;
+    // flux d'origine lisible par le navigateur : la source internet de la fiche (jamais dab:// ni fm://)
+    const st = this.cur.station, web = /^https?:/i.test(st.url || "") ? st.url : ((st.sources || []).find((x) => x.kind === "web") || {}).url;
+    if (!web) return;
+    const a = audio(); a.src = web; a.playbackRate = 1;
     a.play().catch(() => this.setLoading(false));
     this.render();
   },
@@ -1183,6 +1197,7 @@ views.admin = async (v, focus) => {
       catch (err) { toast(err.message); }
       return reload();
     }
+    if ((b = t.closest("[data-scanstop]"))) { await api("radio/scan-stop", { method: "POST" }).catch(() => {}); toast("Arrêt de la recherche (les radios trouvées sont gardées)…"); return; }
     if ((b = t.closest("[data-scanall]"))) {
       if (!confirm("Tout scanner : recherche DAB+ puis FM (10 à 15 minutes, la clé ne sert qu'à ça pendant ce temps), puis ajout des radios trouvées. Une radio déjà connue reçoit seulement la nouvelle source. Lancer ?")) return;
       const fav = confirm("Mettre les nouvelles radios dans « Mes radios » (écran d'accueil) ?\n\nOK = oui ; Annuler = elles restent dans Explorer (filtres DAB+ / FM), à ajouter une par une avec l'étoile.");
@@ -1228,7 +1243,7 @@ async function scanAllPanel(v) {
   const st = await api("radio/scan-all").catch(() => null); if (!st) return;
   const r = st.report;
   let html = "";
-  if (st.running) html = `<p style="margin:8px 0"><b>Tout scanner…</b> ${esc(st.step)}${st.step.startsWith("Recherche DAB") && st.dab.total ? ` (canal ${esc(st.dab.channel || "")}, ${st.dab.done}/${st.dab.total})` : st.step.startsWith("Recherche FM") && st.fm.total ? ` (${st.fm.done}/${st.fm.total})` : ""}</p>`;
+  if (st.running) html = `<p style="margin:8px 0"><button class="btn ghost small" data-scanstop style="float:right">Arrêter</button><b>Tout scanner…</b> ${esc(st.step)}${st.step.startsWith("Recherche DAB") && st.dab.total ? ` (canal ${esc(st.dab.channel || "")}, ${st.dab.done}/${st.dab.total})` : st.step.startsWith("Recherche FM") && st.fm.total ? ` (${st.fm.done}/${st.fm.total})` : ""}</p>`;
   else if (r) html = `<div class="adm-box" style="margin:8px 0;font-size:14px"><b>Dernier « Tout scanner »</b> · ${dayLabel(r.at)} ${hm(r.at)}${r.minutes ? ` · ${r.minutes} min` : ""}<br>
     ${r.error && !r.added ? `<span style="color:var(--accent2)">${esc(r.error)}</span>` : `${r.dab ?? 0} radios DAB+ et ${r.fm ?? 0} FM captées · <b>${(r.added || []).length} ajoutées</b> · <b>${(r.linked || []).length} rattachées</b> à une fiche existante${(r.unnamed || []).length ? ` · ${r.unnamed.length} FM sans nom RDS laissées de côté` : ""}${(r.duplicates || []).length ? ` · <span style="color:var(--accent2)">${r.duplicates.length} doublon(s) à vérifier ci-dessous</span>` : ""}
     ${(r.linked || []).length ? `<details style="margin-top:6px"><summary class="link" style="cursor:pointer">Rattachées</summary><small>${r.linked.map(esc).join("<br>")}</small></details>` : ""}
@@ -1243,8 +1258,8 @@ async function dabPanel(v) {
   const [st, sc, fm] = await Promise.all([api("dab/status").catch((e) => ({ ok: false, error: e.message })), api("dab/scan"), api("fm/scan").catch(() => ({ running: false }))]);
   const found = sc.found || [];
   const running = sc.running || fm.running;
-  const prog = sc.running ? `<p style="margin:0 0 10px"><b>Recherche DAB+…</b> canal ${esc(sc.channel)} (${sc.done}/${sc.total}). Environ 5 minutes ; les radios de la clé sont coupées pendant ce temps.</p>`
-    : fm.running ? `<p style="margin:0 0 10px"><b>Recherche FM…</b> ${esc(fm.step || "")}${fm.total ? ` (${fm.done}/${fm.total})` : ""}. Environ 3 à 5 minutes.</p>` : "";
+  const prog = sc.running ? `<p style="margin:0 0 10px"><button class="btn ghost small" data-scanstop style="float:right">Arrêter</button><b>Recherche DAB+…</b> canal ${esc(sc.channel)} (${sc.done}/${sc.total}). Environ 5 minutes ; les radios de la clé sont coupées pendant ce temps.</p>`
+    : fm.running ? `<p style="margin:0 0 10px"><button class="btn ghost small" data-scanstop style="float:right">Arrêter</button><b>Recherche FM…</b> ${esc(fm.step || "")}${fm.total ? ` (${fm.done}/${fm.total})` : ""}. Environ 3 à 5 minutes.</p>` : "";
   const where = st.builtin ? "intégrée à Onderra" : esc(st.url || "");
   const state = !st.ok ? `<p style="color:var(--accent2);font-size:14px;margin:0 0 10px">Clé radio indisponible (${where}) : ${esc(st.error || "")}.</p>`
     : st.idle ? `<p class="muted" style="font-size:14px;margin:0 0 10px">Clé radio ${where}, ${st.fm ? `en FM sur ${esc(st.fm)} MHz` : "au repos"}.</p>`

@@ -669,3 +669,20 @@ def test_scan_all(client, monkeypatch):
     assert client.core.db.one("SELECT favorite FROM stations WHERE id='dab-6A-f3'")["favorite"] == 0
     dab.scan_state["found"] = []; sdr.fm_scan_state["found"] = []
     client.core.db.x("DELETE FROM kv WHERE k LIKE 'scan_found:%'")
+
+
+def test_tune_during_scan(client, monkeypatch):
+    from onderra import sdr
+    client.post("/api/stations", json={"id": "fm-9", "name": "FM 106.1", "url": "fm://106.1"})
+    sdr.ENGINE.scanning = True
+    sdr.fm_scan_state.update(running=True, done=10, total=35, step="Deuxième lecture RDS")
+    try:
+        r = client.post("/api/stations/fm-9/tune")
+        assert r.status_code == 409 and r.json()["detail"]["scan"] and "10/35" in r.json()["detail"]["message"]
+        assert client.post("/api/radio/scan-stop").json()["ok"] and sdr.fm_scan_state["cancel"]
+    finally:
+        sdr.ENGINE.scanning = False
+        sdr.fm_scan_state.update(running=False, cancel=False)
+    from onderra import sources
+    st = client.core.db.one("SELECT * FROM stations WHERE id='fm-9'")
+    assert sources.refresh_guide_status(client.core.db, st, client.core.settings()) == 0

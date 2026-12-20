@@ -338,6 +338,7 @@ class TunerManager:
                         self.fallback.pop(sid, None)
                     else:
                         wanted.discard(sid)
+                        self.busy[sid] = "clé radio occupée : " + sdr.scan_progress()
             elif len(set(res.values())) > 1:
                 def prio(sid):
                     w = self.wants.get(sid, {})

@@ -394,6 +394,11 @@ def guide_log(db: DB, station: dict, provider: str | None, count: int, error: st
 def refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
     """Rafraîchit la grille d'une radio, essaie une autre source si rien n'est trouvé, et note tout."""
     prov = station.get("guide_provider")
+    from . import sdr
+    if sdr.unnamed(station.get("name")) and not prov:
+        # « FM 97.3 » : pas encore de nom RDS, inutile de chercher une grille
+        db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": 0, "error": "nom provisoire (en attente du nom RDS)"})
+        return 0
     try:
         n = refresh_guide(db, station, settings)
         err = None

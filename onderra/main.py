@@ -469,6 +469,9 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         db.x("UPDATE stations SET last_played=? WHERE id=?", (time.time(), sid))
         core.tuners.tick()
         stt = core.tuners.status(sid)
+        if stt["error"].startswith("clé radio occupée : recherche"):
+            raise HTTPException(409, {"message": stt["error"][0].upper() + stt["error"][1:] +
+                                      ". Cette radio n'a pas de flux internet de secours.", "scan": True})
         if stt["error"].startswith("clé radio occupée"):
             # garde-fou : on ne coupe jamais un enregistrement pour écouter ; on dit pourquoi et on propose
             holder = core.tuners.key_holder()
@@ -901,8 +904,9 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             scan_all_state.update(running=True, step="Recherche DAB+ (canaux 5A à 13F)")
             t0 = time.time()
             try:
+                scan_all_state["cancel"] = False
                 dab.scan(tuner.dab_base(), None)
-                if shutil.which("rtl_power"):
+                if shutil.which("rtl_power") and not scan_all_state.get("cancel"):
                     scan_all_state["step"] = "Recherche FM et lecture des noms RDS"
                     sdr.fm_scan(lambda: time.sleep(2.5))
                 scan_all_state["step"] = "Ajout et rattachement des radios"
@@ -924,6 +928,14 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         threading.Thread(target=run, daemon=True).start()
         time.sleep(0.2)
         return scan_all_state
+
+    @app.post("/api/radio/scan-stop")
+    def radio_scan_stop():
+        """Arrête la recherche DAB+/FM en cours (les radios déjà trouvées sont gardées)."""
+        dab.scan_state["cancel"] = True
+        sdr.fm_scan_state["cancel"] = True
+        scan_all_state["cancel"] = True
+        return {"ok": True}
 
     @app.get("/api/radio/scan-all")
     def radio_scan_all_state():
