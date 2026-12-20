@@ -557,3 +557,12 @@ def test_guide_log_and_fallback(client, monkeypatch):
     assert st["guide_provider"] == "mytuner"
     log = client.get("/api/admin/guide-log").json()
     assert [l["provider"] for l in log if l["sid"] == "x"][-2:] == ["tunein", "mytuner"]
+
+
+def test_mytuner_logo_and_hidden_duplicate(client):
+    from onderra import multisource, mytuner
+    mytuner.LAST_PAGE["u"] = '<meta property="og:image" content="https://static.mytuner.mobi/rtl2.png">'
+    assert mytuner.logo("u") == "https://static.mytuner.mobi/rtl2.png"
+    client.post("/api/stations", json={"id": "c1", "name": "Radio Courtoisie", "url": "https://x/c.mp3"})
+    client.post("/api/stations", json={"id": "c2", "name": "Radio Courtoisie", "url": "http://x/c.mp3", "favorite": False, "separate": True})
+    assert [s["id"] for s in client.get("/api/stations-duplicates").json()[0]] == ["c1", "c2"]

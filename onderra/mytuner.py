@@ -20,6 +20,15 @@ KNOWN = {"rtl": "https://mytuner-radio.com/fr/radio/radio-rtl-direct-408797/",
          "rtl2": "https://mytuner-radio.com/fr/radio/radio-rtl-2-direct-407798/",
          "rtl 2": "https://mytuner-radio.com/fr/radio/radio-rtl-2-direct-407798/"}
 BASE = "https://mytuner-radio.com"
+LAST_PAGE: dict[str, str] = {}   # dernière page lue (pour le logo de la radio)
+
+
+def logo(url: str) -> str | None:
+    """Logo de la radio sur sa page myTuner (og:image)."""
+    page = LAST_PAGE.get(url) or ""
+    m = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', page) or \
+        re.search(r'<meta[^>]+content="([^"]+)"[^>]+property="og:image"', page)
+    return _html.unescape(m.group(1)) if m and m.group(1).startswith("https://") else None
 LINK = re.compile(r'href="(?:https://mytuner-radio\.com)?(/fr/radio/([a-z0-9-]+?)-(\d+)/)"')
 ROW = re.compile(r"(?is)<tr[^>]*>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>")
 SLOT = re.compile(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})")
@@ -84,6 +93,7 @@ def fetch(url: str, tz: ZoneInfo) -> list[dict]:
         r = c.get(url)
     if r.status_code >= 400:
         raise ValueError(f"myTuner a répondu {r.status_code}")
+    LAST_PAGE[url] = r.text[:400000]
     week = parse_week(r.text)
     if not week:
         raise ValueError("pas de grille sur cette page myTuner")

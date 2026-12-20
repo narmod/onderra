@@ -106,10 +106,11 @@ def find_twin(db, name: str, exclude: str | None = None, favorites_only: bool = 
 
 
 def duplicates(db) -> list[list[dict]]:
-    groups: dict[frozenset, list[dict]] = {}
-    for st in db.q("SELECT id, name, url, favorite FROM stations WHERE favorite=1 ORDER BY position"):
-        groups.setdefault(norm_tokens(st["name"]), []).append(st)
-    return [g for k, g in groups.items() if k and len(g) > 1]
+    """Fiches de la même radio (au moins une favorite ; la favorite d'abord)."""
+    groups: dict[str, list[dict]] = {}
+    for st in db.q("SELECT id, name, url, favorite FROM stations ORDER BY favorite DESC, position"):
+        groups.setdefault(compact(st["name"]), []).append(st)
+    return [g for k, g in groups.items() if k and len(g) > 1 and g[0]["favorite"]]
 
 
 def merge(db, keep: str, other: str) -> None:

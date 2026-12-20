@@ -278,6 +278,12 @@ def refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
         else:
             guide_log(db, station, "mytuner", 0, "radio introuvable sur myTuner" + (" (" + "; ".join(notes[:3]) + ")" if notes else ""),
                       "recherche d'une autre source")
+    st_now = db.one("SELECT guide_provider, guide_ref, logo, favicon FROM stations WHERE id=?", (station["id"],)) or {}
+    if n and st_now.get("guide_provider") == "mytuner" and not (st_now.get("logo") or st_now.get("favicon")):
+        from . import mytuner
+        lg = mytuner.logo(st_now.get("guide_ref") or "")
+        if lg:  # pas de logo trouvé ailleurs : celui de la page myTuner
+            db.x("UPDATE stations SET favicon=? WHERE id=?", (lg, station["id"]))
     if err and not n:
         db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": 0, "error": err})
         return f"erreur : {err}"
