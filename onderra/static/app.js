@@ -1026,7 +1026,8 @@ views.admin = async (v, focus) => {
     <div class="section-head"><h3 style="font:600 18px var(--serif)">Grilles des radios</h3><button class="btn ghost small" data-admall>Tout relire</button></div>
     <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour chaque radio favorite : d'où vient sa grille et ce qu'Onderra a trouvé. « Régler » permet de changer de source ou de décrire un lecteur sur mesure pour le site de la radio.</p>
     <div class="adm-list">${data.stations.map(guideRow).join("") || '<div class="empty">Aucune radio favorite.</div>'}</div></section>
-    <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Tuner DAB+</h3><button class="btn ghost small" data-dabscan>Rechercher les radios</button></div>
+    <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button></div></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Mot de passe administrateur</h3></div>
     <div class="adm-box"><p class="muted" style="font-size:14px;margin:0 0 12px">${status.password ? "Un mot de passe protège l'administration et les réglages. L'écoute et les enregistrements restent libres." : "Facultatif. Sans mot de passe, tout le monde sur le réseau (et dans Home Assistant) peut changer les réglages et les grilles."}</p>
@@ -1045,9 +1046,16 @@ views.admin = async (v, focus) => {
       return;
     }
     if ((b = t.closest("[data-dabscan]"))) { b.disabled = true; try { await api("dab/scan", { method: "POST", body: {} }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
+    if ((b = t.closest("[data-fmscan]"))) { b.disabled = true; try { await api("fm/scan", { method: "POST" }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
+    if ((b = t.closest("[data-radioall]"))) {
+      b.disabled = true; b.textContent = "Ajout…";
+      try { const r = await api("radio/add-found", { method: "POST", body: {} }); toast(`${r.added.length} radio(s) ajoutée(s)`); } catch (err) { toast(err.message); }
+      return dabPanel(v);
+    }
     if ((b = t.closest("[data-dabadd]"))) {
       const f = JSON.parse(b.dataset.dabadd); b.disabled = true;
-      try { await api("stations", { method: "POST", body: { id: `dab-${f.channel}-${f.sid.replace(/^0x/, "")}`, name: f.name, url: f.url, tags: "dab", country: "FR" } }); toast(`${f.name} ajoutée à vos radios`); dabPanel(v); }
+      const id = f.kind === "fm" ? `fm-${String(f.sid).replace(".", "-")}` : `dab-${f.channel}-${f.sid.replace(/^0x/, "")}`;
+      try { await api("stations", { method: "POST", body: { id, name: f.name, url: f.url, tags: f.kind, country: "FR" } }); toast(`${f.name} ajoutée à vos radios`); dabPanel(v); }
       catch (err) { toast(err.message); b.disabled = false; }
       return;
     }
@@ -1072,16 +1080,23 @@ views.admin = async (v, focus) => {
 
 async function dabPanel(v) {
   const box = $("#dabbox", v); if (!box) return;
-  const [st, sc] = await Promise.all([api("dab/status").catch((e) => ({ ok: false, error: e.message })), api("dab/scan")]);
+  const [st, sc, fm] = await Promise.all([api("dab/status").catch((e) => ({ ok: false, error: e.message })), api("dab/scan"), api("fm/scan").catch(() => ({ running: false }))]);
   const found = sc.found || [];
-  const prog = sc.running ? `<p style="margin:0 0 10px"><b>Recherche en cours…</b> canal ${esc(sc.channel)} (${sc.done}/${sc.total}), ${found.length} radio(s) trouvée(s). Environ 5 minutes en tout.</p>` : "";
-  const state = st.ok ? `<p class="muted" style="font-size:14px;margin:0 0 10px">Récepteur joignable (${esc(st.url)})${st.ensemble ? ` · bouquet « ${esc(st.ensemble)} »${st.channel ? " canal " + esc(st.channel) : ""}` : ""}${st.snr != null ? ` · signal ${Number(st.snr).toFixed(1)} dB` : ""}.</p>`
-    : `<p style="color:var(--accent2);font-size:14px;margin:0 0 10px">Récepteur DAB+ injoignable (${esc(st.url || "")}) : ${esc(st.error || "")}. Il faut le conteneur « onderra-dab » et la clé RTL-SDR (voir le README).</p>`;
-  const list = found.length ? `<div class="adm-list">${found.map((f) => `<div class="adm-row"><div class="thumb">${esc(f.channel)}</div><div class="adm-main"><b>${esc(f.name)}</b><small>${esc(f.ensemble || "")} · canal ${esc(f.channel)}${f.dls ? " · " + esc(f.dls) : ""}</small></div>
-      <div class="adm-act">${f.added ? '<span class="muted" style="font-size:13px">Ajoutée</span>' : `<button class="btn small" data-dabadd='${esc(JSON.stringify(f))}'>Ajouter</button>`}</div></div>`).join("")}</div>`
-    : !sc.running ? `<p class="muted" style="font-size:14px;margin:0">Aucune radio DAB+ connue. « Rechercher les radios » passe sur tous les canaux de la bande III (5A à 13F).</p>` : "";
-  box.innerHTML = state + prog + list + (sc.error ? `<p style="color:var(--accent2);font-size:13px">${esc(sc.error)}</p>` : "");
-  if (sc.running) setTimeout(() => { if (document.body.contains(box)) dabPanel(v); }, 4000);
+  const running = sc.running || fm.running;
+  const prog = sc.running ? `<p style="margin:0 0 10px"><b>Recherche DAB+…</b> canal ${esc(sc.channel)} (${sc.done}/${sc.total}). Environ 5 minutes ; les radios de la clé sont coupées pendant ce temps.</p>`
+    : fm.running ? `<p style="margin:0 0 10px"><b>Recherche FM…</b> ${esc(fm.step || "")}${fm.total ? ` (${fm.done}/${fm.total})` : ""}. Environ 3 à 5 minutes.</p>` : "";
+  const where = st.builtin ? "intégrée à Onderra" : esc(st.url || "");
+  const state = !st.ok ? `<p style="color:var(--accent2);font-size:14px;margin:0 0 10px">Clé radio indisponible (${where}) : ${esc(st.error || "")}.</p>`
+    : st.idle ? `<p class="muted" style="font-size:14px;margin:0 0 10px">Clé radio ${where}, ${st.fm ? `en FM sur ${esc(st.fm)} MHz` : "au repos"}.</p>`
+    : `<p class="muted" style="font-size:14px;margin:0 0 10px">Clé radio ${where}${st.ensemble ? ` · bouquet « ${esc(st.ensemble)} »${st.channel ? " canal " + esc(st.channel) : ""}` : ""}${st.snr != null ? ` · signal ${Number(st.snr).toFixed(1)} dB` : ""}.</p>`;
+  const todo = found.filter((f) => !f.added);
+  const row = (f) => `<div class="adm-row"><div class="thumb">${esc(f.kind === "fm" ? "FM" : f.channel)}</div><div class="adm-main"><b>${esc(f.name)}</b><small>${f.kind === "fm" ? esc(f.ensemble) : `${esc(f.ensemble || "")} · canal ${esc(f.channel)}`}${f.dls ? " · " + esc(f.dls) : ""}</small></div>
+      <div class="adm-act">${f.added ? '<span class="muted" style="font-size:13px">Ajoutée</span>' : `<button class="btn small" data-dabadd='${esc(JSON.stringify(f))}'>Ajouter</button>`}</div></div>`;
+  const list = found.length ? `${todo.length > 1 ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn small" data-radioall>Tout ajouter (${todo.length})</button></div>` : ""}
+      <div class="adm-list">${found.map(row).join("")}</div>`
+    : !running ? `<p class="muted" style="font-size:14px;margin:0">Aucune radio trouvée pour l'instant. « Chercher en DAB+ » parcourt les canaux 5A à 13F ; « Chercher en FM » repère les stations de 87,5 à 108 MHz et lit leur nom RDS.</p>` : "";
+  box.innerHTML = state + prog + list + (sc.error ? `<p style="color:var(--accent2);font-size:13px">${esc(sc.error)}</p>` : "") + (fm.error ? `<p style="color:var(--accent2);font-size:13px">${esc(fm.error)}</p>` : "");
+  if (running) setTimeout(() => { if (document.body.contains(box)) dabPanel(v); }, 4000);
 }
 
 function scraperFields(c = {}) {

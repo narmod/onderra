@@ -415,3 +415,28 @@ def test_dab_one_multiplex_at_a_time(client, monkeypatch):
     core.tuners.want("c", "rec5", t + 900)   # un enregistrement passe devant
     core.tuners.tick()
     assert started == ["dab://9B/0xf301"]
+
+
+def test_fm_helpers_and_arbitration(client, monkeypatch, tmp_path):
+    from onderra import dab, sdr
+    assert sdr.parse_fm("fm://97.3") == 97.3 and sdr.parse_fm("fm://150") is None
+    assert sdr.resource("fm://97.3") == ("fm", 97.3) and sdr.resource("dab://6A/0xf201") == ("dab", "6A")
+    csv = "2026-12-20, 17:00:00, 87500000, 88500000, 250000, 10, -30, -30, -10, -30\n"
+    rows = sdr.parse_rtl_power(csv)
+    assert sdr.find_peaks(rows) == [round(88.125 * 10) / 10]
+    monkeypatch.setattr(sdr, "RDS_DIR", tmp_path)
+    (tmp_path / "fm-97-3.jsonl").write_text('{"pi":"0xF201","ps":"RTL     "}\n{"radiotext":"Les Grosses Têtes  "}\n')
+    assert sdr.rds("fm-97-3") == {"ps": "RTL", "rt": "Les Grosses Têtes"}
+    # FM et DAB+ ne passent pas ensemble : l'enregistrement gagne
+    started = []
+    monkeypatch.setattr(dab, "resolve", lambda url, base: (started.append(url), "http://127.0.0.1:1/none")[1])
+    monkeypatch.setattr(sdr, "fm_command", lambda sid, f, out: (started.append(f"fm {f}"), ["sleep", "30"])[1])
+    core = client.core
+    client.post("/api/stations", json={"id": "fm-97-3", "name": "RTL FM", "url": "fm://97.3"})
+    client.post("/api/stations", json={"id": "d", "name": "Nova", "url": "dab://6A/0xf201"})
+    t = time.time()
+    core.tuners.want("d", "listen", t + 600)
+    core.tuners.want("fm-97-3", "rec9", t + 300)
+    core.tuners.tick()
+    assert started == ["fm 97.3"]
+    core.tuners.shutdown()

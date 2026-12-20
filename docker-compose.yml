@@ -16,3 +16,7 @@ services:
       - /buffer:size=1024m   # ~45 Mo par heure et par station en 96 kbit/s
     volumes:
       - /share/Container/onderra:/data   # sur un autre ordinateur : ./data:/data
+    # Clé radio RTL-SDR (DAB+ et FM), facultative : décommenter, et désactiver le pilote TV sur la machine
+    #   echo "blacklist dvb_usb_rtl28xxu" | sudo tee /etc/modprobe.d/rtlsdr-onderra.conf
+    # devices:
+    #   - /dev/bus/usb:/dev/bus/usb

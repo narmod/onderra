@@ -46,6 +46,9 @@ def set_channel(base: str, channel: str) -> None:
         r = c.post(base.rstrip("/") + "/channel", content=channel.encode())
         r.raise_for_status()
     _current[base] = channel
+    from . import sdr
+    if base == sdr.ENGINE.base:
+        sdr.ENGINE.welle_channel = channel
 
 
 def current_channel(base: str) -> str | None:
@@ -64,6 +67,10 @@ def resolve(url: str, base: str) -> str:
     if not p:
         raise ValueError(f"adresse DAB+ invalide : {url}")
     channel, sid = p
+    from . import sdr
+    if base == sdr.ENGINE.base:  # récepteur intégré : Onderra lance welle-cli lui-même
+        sdr.ENGINE.ensure_dab(channel)
+        return f"{base}/mp3/{sid}"
     with _lock:
         if _current.get(base) != channel:
             set_channel(base, channel)
@@ -99,7 +106,17 @@ def scan(base: str, channels: list[str] | None = None, wait: float = 7.0) -> lis
     channels = channels or CHANNELS
     scan_state.update(running=True, done=0, total=len(channels), found=[], error="", channel="")
     found: list[dict] = []
+    from . import sdr
+    builtin = base == sdr.ENGINE.base
     try:
+        if builtin:
+            sdr.ENGINE.scanning = True   # les radios de la clé s'arrêtent pendant la recherche
+            time.sleep(2.5)
+            try:
+                sdr.ENGINE.ensure_dab(channels[0])
+            except Exception as e:
+                scan_state["error"] = str(e)
+                return []
         with _lock:
             for ch in channels:
                 scan_state["channel"] = ch
@@ -120,4 +137,7 @@ def scan(base: str, channels: list[str] | None = None, wait: float = 7.0) -> lis
     finally:
         scan_state["running"] = False
         _current.pop(base, None)
+        if builtin:
+            sdr.ENGINE.welle_channel = None
+            sdr.ENGINE.scanning = False
     return found

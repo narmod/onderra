@@ -1,0 +1,250 @@
+"""Clé radio (RTL-SDR) pilotée par Onderra : DAB+ (welle-cli) ou FM (rtl_fm + RDS redsea).
+
+La clé ne fait qu'une chose à la fois : un bouquet DAB+ (toutes ses radios ensemble) OU une station FM
+OU une recherche. TunerManager choisit l'usage le plus prioritaire ; ce module démarre et arrête les
+programmes qui tiennent la clé.
+
+Adresses des radios : dab://<canal>/<identifiant> (ex. dab://6A/0xf201) et fm://<MHz> (ex. fm://97.3).
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+log = logging.getLogger("onderra.sdr")
+
+FM_RE = re.compile(r"^fm://(\d{2,3}(?:\.\d{1,2})?)$")
+WELLE_PORT = int(os.environ.get("ONDERRA_WELLE_PORT", "7979"))
+RDS_DIR = Path(os.environ.get("ONDERRA_RDS_DIR", "/tmp/onderra-rds"))
+
+
+def parse_fm(url: str) -> float | None:
+    m = FM_RE.match(url or "")
+    if not m:
+        return None
+    f = float(m.group(1))
+    return f if 76 <= f <= 108 else None
+
+
+def is_fm(url: str) -> bool:
+    return (url or "").startswith("fm://")
+
+
+def is_sdr(url: str) -> bool:
+    return is_fm(url) or (url or "").startswith("dab://")
+
+
+def resource(url: str):
+    """Usage de la clé demandé par une radio : ("dab", canal) ou ("fm", fréquence)."""
+    from . import dab
+    p = dab.parse(url)
+    if p:
+        return ("dab", p[0])
+    f = parse_fm(url)
+    return ("fm", f) if f else None
+
+
+def available() -> bool:
+    return bool(shutil.which("welle-cli") or shutil.which("rtl_fm"))
+
+
+class Engine:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.welle: subprocess.Popen | None = None
+        self.welle_channel: str | None = None
+        self.scanning = False
+        self.last_dab_use = 0.0
+
+    @property
+    def base(self) -> str:
+        return f"http://127.0.0.1:{WELLE_PORT}"
+
+    # --- DAB+ ---------------------------------------------------------
+    def welle_running(self) -> bool:
+        return self.welle is not None and self.welle.poll() is None
+
+    def ensure_dab(self, channel: str) -> str:
+        """Démarre welle-cli (ou change de canal) et renvoie l'adresse de son serveur."""
+        from . import dab
+        with self.lock:
+            self.last_dab_use = time.time()
+            if not self.welle_running():
+                if not shutil.which("welle-cli"):
+                    raise RuntimeError("welle-cli absent de cette installation")
+                log.info("welle-cli démarre sur le canal %s", channel)
+                self.welle = subprocess.Popen(["welle-cli", "-c", channel, "-w", str(WELLE_PORT)],
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                              stderr=open("/tmp/welle-cli.log", "ab"), start_new_session=True)
+                self.welle_channel = channel
+                dab._current[self.base] = channel
+                for _ in range(40):  # le serveur web répond en quelques secondes
+                    time.sleep(0.5)
+                    try:
+                        dab.mux(self.base)
+                        break
+                    except Exception:
+                        if not self.welle_running():
+                            raise RuntimeError("welle-cli s'est arrêté (clé absente ou occupée ?)")
+                time.sleep(3)
+            elif self.welle_channel != channel:
+                dab.set_channel(self.base, channel)
+                self.welle_channel = channel
+                time.sleep(4)
+            return self.base
+
+    def stop_dab(self) -> None:
+        from . import dab
+        with self.lock:
+            if self.welle_running():
+                log.info("welle-cli s'arrête (clé libérée)")
+                try:
+                    os.killpg(self.welle.pid, signal.SIGTERM)
+                    self.welle.wait(timeout=5)
+                except Exception:
+                    try:
+                        os.killpg(self.welle.pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+            self.welle = None
+            self.welle_channel = None
+            dab._current.pop(self.base, None)
+            time.sleep(0.5)
+
+    # --- FM -------------------------------------------------------------
+    def fm_input(self, station_id: str, freq: float) -> str:
+        """Commande shell qui sort l'audio FM (s16le 171 kHz mono) et écrit le RDS à côté."""
+        self.stop_dab()
+        RDS_DIR.mkdir(parents=True, exist_ok=True)
+        rds = RDS_DIR / f"{re.sub(r'[^A-Za-z0-9_-]', '_', station_id)}.jsonl"
+        rtl = f"rtl_fm -f {freq:.2f}M -M fm -l 0 -A std -p 0 -s 171k -F 9 -"
+        if shutil.which("redsea"):
+            return f"{rtl} 2>/dev/null | tee >(redsea -r 171k > {shlex.quote(str(rds))} 2>/dev/null)"
+        return f"{rtl} 2>/dev/null"
+
+
+ENGINE = Engine()
+
+
+def fm_command(station_id: str, freq: float, out_args: list[str]) -> list[str]:
+    """Commande complète (bash) : rtl_fm → ffmpeg (désaccentuation 50 µs, 48 kHz) → segments du tampon."""
+    src = ENGINE.fm_input(station_id, freq)
+    ff = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
+          "-f", "s16le", "-ar", "171000", "-ac", "1", "-i", "-",
+          "-af", "lowpass=f=15000,aemphasis=mode=reproduction:type=50fm"] + out_args
+    return ["bash", "-c", f"set -o pipefail; {src} | {' '.join(shlex.quote(a) for a in ff)}"]
+
+
+def rds(station_id: str) -> dict:
+    """Dernières infos RDS d'une station FM : {"ps": nom, "rt": texte}."""
+    p = RDS_DIR / f"{re.sub(r'[^A-Za-z0-9_-]', '_', station_id)}.jsonl"
+    out: dict = {}
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 20000))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        try:
+            o = json.loads(ln)
+        except ValueError:
+            continue
+        if o.get("ps"):
+            out["ps"] = o["ps"].strip()
+        rt = o.get("radiotext") or o.get("partial_radiotext")
+        if o.get("radiotext"):
+            out["rt"] = rt.strip()
+    return out
+
+
+# --- recherche FM ---------------------------------------------------------
+fm_scan_state: dict = {"running": False, "step": "", "done": 0, "total": 0, "found": [], "error": ""}
+
+
+def find_peaks(rows: list[tuple[float, float]], min_db: float = 8.0, spacing: float = 0.2) -> list[float]:
+    """Fréquences (MHz, au 0,1 près) nettement au-dessus du bruit de fond."""
+    if not rows:
+        return []
+    levels = sorted(db for _, db in rows)
+    floor = levels[len(levels) // 3]
+    cands = sorted(((db, f) for f, db in rows if db - floor >= min_db), reverse=True)
+    peaks: list[float] = []
+    for db, f in cands:
+        f = round(f * 10) / 10
+        if all(abs(f - p) >= spacing - 1e-6 for p in peaks):
+            peaks.append(f)
+    return sorted(peaks)
+
+
+def parse_rtl_power(text: str) -> list[tuple[float, float]]:
+    """Sortie CSV de rtl_power → [(MHz, dB)] (moyenne des balayages)."""
+    acc: dict[float, list[float]] = {}
+    for ln in text.splitlines():
+        parts = [p.strip() for p in ln.split(",")]
+        if len(parts) < 7:
+            continue
+        try:
+            lo, step = float(parts[2]), float(parts[4])
+            vals = [float(x) for x in parts[6:] if x not in ("", "nan", "-nan")]
+        except ValueError:
+            continue
+        for i, v in enumerate(vals):
+            f = round((lo + step * (i + 0.5)) / 1e6, 3)
+            acc.setdefault(f, []).append(v)
+    return sorted((f, sum(v) / len(v)) for f, v in acc.items())
+
+
+def fm_scan(stop_tuners) -> list[dict]:
+    """Repère les stations FM (rtl_power) puis lit leur nom RDS quelques secondes chacune."""
+    st = fm_scan_state
+    st.update(running=True, step="Balayage de la bande FM", done=0, total=0, found=[], error="")
+    ENGINE.scanning = True
+    found: list[dict] = []
+    try:
+        stop_tuners()
+        ENGINE.stop_dab()
+        time.sleep(1)
+        try:
+            out = subprocess.run(["rtl_power", "-f", "87.5M:108M:25k", "-g", "40", "-i", "3", "-1", "-"],
+                                 capture_output=True, text=True, timeout=90).stdout
+        except (OSError, subprocess.TimeoutExpired) as e:
+            st["error"] = f"rtl_power : {e}"
+            return []
+        peaks = find_peaks(parse_rtl_power(out))[:40]
+        st.update(step="Lecture des noms RDS", total=len(peaks))
+        for f in peaks:
+            name = ""
+            if shutil.which("redsea"):
+                cmd = f"timeout 9 rtl_fm -f {f:.2f}M -M fm -l 0 -A std -p 0 -s 171k -F 9 - 2>/dev/null | redsea -r 171k 2>/dev/null"
+                try:
+                    res = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=15).stdout
+                except subprocess.TimeoutExpired as e:
+                    res = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                names = []
+                for ln in res.splitlines():
+                    try:
+                        ps = (json.loads(ln).get("ps") or "").strip()
+                    except ValueError:
+                        continue
+                    if ps:
+                        names.append(ps)
+                if names:
+                    name = max(set(names), key=names.count)
+            found.append({"freq": f, "name": name, "url": f"fm://{f:.1f}"})
+            st["found"] = list(found)
+            st["done"] += 1
+        return found
+    finally:
+        ENGINE.scanning = False
+        st.update(running=False, step="")

@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, APP_NAME, artwork, dab, mytuner, rflive, sources, tuner, webgrids
+from . import __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -43,7 +43,7 @@ DEFAULTS = {
     "skin": "studio",
     "ha_url": "",               # Home Assistant, pour Music Assistant (ex. http://192.168.3.3:8123)
     "ha_token": "",             # jeton longue durée créé dans le profil HA
-    "dab_url": "http://onderra-dab:7979",  # récepteur DAB+ (clé RTL-SDR + welle-cli), facultatif
+    "dab_url": "integre",       # récepteur DAB+ : « integre » (welle-cli lancé par Onderra) ou adresse d'un welle-cli externe
 }
 
 
@@ -157,7 +157,7 @@ class App:
                 if dab_tuners and now - last_icy.get("_dab", 0) > 30:
                     last_icy["_dab"] = now
                     try:
-                        svc = {s["sid"]: s for s in dab.services(dab.mux(tuner.DAB["url"]), "")}
+                        svc = {s["sid"]: s for s in dab.services(dab.mux(tuner.dab_base()), "")}
                     except Exception:
                         svc = {}
                     for sid, p in dab_tuners.items():
@@ -166,8 +166,18 @@ class App:
                             prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
                             if not prev or prev["title"] != title:
                                 self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", (sid, now, title))
+                # FM : RadioText (sinon nom de la station) lu par redsea
                 for sid, t in list(self.tuners.tuners.items()):
-                    if dab.is_dab(t.url):
+                    if sdr.is_fm(t.url) and t.running() and now - last_icy.get(sid, 0) > 20:
+                        last_icy[sid] = now
+                        info = sdr.rds(sid)
+                        title = info.get("rt")
+                        if title:
+                            prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
+                            if not prev or prev["title"] != title:
+                                self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", (sid, now, title))
+                for sid, t in list(self.tuners.tuners.items()):
+                    if sdr.is_sdr(t.url):
                         continue
                     if t.running() and now - last_icy.get(sid, 0) > 45:
                         last_icy[sid] = now
@@ -306,7 +316,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
              (sid, st["name"].strip(), st["url"].strip(), st.get("homepage"), st.get("favicon"), st.get("country"),
               st.get("tags"), st.get("codec"), st.get("bitrate") or 0, 1 if st.get("favorite", True) else 0, pos,
               "radiofrance" if rf else "web" if web else "mytuner" if myt else None, rf or web or myt, time.time()))
-        if not sid.startswith("custom-"):
+        if not sid.startswith(("custom-", "dab-", "fm-")):
             threading.Thread(target=sources.directory_click, args=(sid,), daemon=True).start()
         if background:  # grille lue tout de suite, sans attendre le passage des 3 h
             threading.Thread(target=sources.refresh_guide_status, args=(db, station_or_404(sid), core.settings()),
@@ -617,15 +627,23 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     # ------------------------------------------------------------ tuner DAB+
     @app.get("/api/dab/status")
     def dab_status():
-        base = tuner.DAB["url"]
+        base = tuner.dab_base()
+        builtin = base == sdr.ENGINE.base
+        info = {"url": base, "builtin": builtin, "available": sdr.available() if builtin else True,
+                "scan": dab.scan_state, "fm_scan": sdr.fm_scan_state}
+        if builtin and not sdr.ENGINE.welle_running():
+            busy = [t.url for t in core.tuners.tuners.values() if t.running() and sdr.is_fm(t.url)]
+            return {**info, "ok": info["available"], "idle": True,
+                    "fm": busy[0][5:] if busy else None,
+                    "error": "" if info["available"] else "outils radio absents de cette installation"}
         try:
             m = dab.mux(base)
         except Exception as e:
-            return {"url": base, "ok": False, "error": str(e) or e.__class__.__name__, "scan": dab.scan_state}
+            return {**info, "ok": False, "error": str(e) or e.__class__.__name__}
         ens = m.get("ensemble") or {}
-        return {"url": base, "ok": True, "ensemble": dab._label(ens.get("label")), "channel": dab._current.get(base),
-                "snr": (m.get("demodulator") or {}).get("snr"), "services": dab.services(m, dab._current.get(base) or ""),
-                "scan": dab.scan_state}
+        ch = sdr.ENGINE.welle_channel if builtin else dab._current.get(base)
+        return {**info, "ok": True, "ensemble": dab._label(ens.get("label")), "channel": ch,
+                "snr": (m.get("demodulator") or {}).get("snr"), "services": dab.services(m, ch or "")}
 
     @app.post("/api/dab/scan")
     def dab_scan(request: Request, body: dict = Body(default={})):
@@ -633,14 +651,54 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         if dab.scan_state["running"]:
             return dab.scan_state
         chans = [c.upper() for c in (body.get("channels") or []) if c and c.upper() in dab.CHANNELS] or None
-        threading.Thread(target=dab.scan, args=(tuner.DAB["url"], chans), daemon=True).start()
+        if sdr.fm_scan_state["running"]:
+            raise HTTPException(409, "recherche FM en cours")
+        threading.Thread(target=dab.scan, args=(tuner.dab_base(), chans), daemon=True).start()
         time.sleep(0.2)
         return dab.scan_state
 
+    def radio_found() -> list[dict]:
+        """Radios trouvées par la clé (DAB+ puis FM), marquées « added » si déjà dans Onderra."""
+        mine = {r["url"] for r in db.q("SELECT url FROM stations WHERE url LIKE 'dab://%' OR url LIKE 'fm://%'")}
+        out = [{**f, "kind": "dab", "added": f["url"] in mine} for f in dab.scan_state["found"]]
+        out += [{**f, "kind": "fm", "added": f["url"] in mine, "channel": "FM", "sid": f"{f['freq']:.1f}",
+                 "name": f["name"] or f"FM {f['freq']:.1f}", "ensemble": f"{f['freq']:.1f} MHz"} for f in sdr.fm_scan_state["found"]]
+        return out
+
     @app.get("/api/dab/scan")
     def dab_scan_state():
-        mine = {r["url"] for r in db.q("SELECT url FROM stations WHERE url LIKE 'dab://%'")}
-        return {**dab.scan_state, "found": [{**f, "added": f["url"] in mine} for f in dab.scan_state["found"]]}
+        return {**dab.scan_state, "found": radio_found()}
+
+    @app.post("/api/fm/scan")
+    def fm_scan(request: Request):
+        require_admin(request)
+        if dab.scan_state["running"] or sdr.fm_scan_state["running"]:
+            raise HTTPException(409, "une recherche est déjà en cours")
+        if not shutil.which("rtl_power"):
+            raise HTTPException(400, "outils FM absents de cette installation")
+
+        def stop_sdr():
+            time.sleep(2.5)  # la boucle des récepteurs arrête les radios de la clé (ENGINE.scanning)
+        threading.Thread(target=sdr.fm_scan, args=(stop_sdr,), daemon=True).start()
+        time.sleep(0.2)
+        return sdr.fm_scan_state
+
+    @app.get("/api/fm/scan")
+    def fm_scan_get():
+        return {**sdr.fm_scan_state, "found": [f for f in radio_found() if f["kind"] == "fm"]}
+
+    @app.post("/api/radio/add-found")
+    def radio_add_found(request: Request, body: dict = Body(default={})):
+        """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
+        kind = body.get("kind")
+        added = []
+        for f in radio_found():
+            if f["added"] or (kind and f["kind"] != kind):
+                continue
+            sid = f"dab-{f['channel']}-{f['sid'].replace('0x', '')}" if f["kind"] == "dab" else f"fm-{f['sid'].replace('.', '-')}"
+            add_station({"id": sid, "name": f["name"], "url": f["url"], "tags": f["kind"], "country": "FR"})
+            added.append(f["name"])
+        return {"added": added}
 
     # ------------------------------------------------------------ enregistrements
     @app.get("/api/recordings")

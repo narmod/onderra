@@ -23,7 +23,14 @@ log = logging.getLogger("onderra.tuner")
 
 SEGMENT_SECONDS = 6
 USER_AGENT = "Onderra/0.1 (+https://github.com/narmod/onderra)"
-DAB = {"url": "http://onderra-dab:7979"}   # récepteur DAB+ (réglé depuis les réglages)
+DAB = {"url": "integre"}   # « integre » : welle-cli lancé par Onderra ; sinon adresse d'un récepteur externe
+
+
+def dab_base() -> str:
+    """Adresse du serveur welle-cli à utiliser (sans le démarrer)."""
+    from . import sdr
+    u = DAB["url"] or "integre"
+    return sdr.ENGINE.base if u == "integre" else u
 
 
 @dataclass
@@ -59,10 +66,16 @@ class Tuner:
         self.started = time.time()
         self.stderr_path = self.dir / "ffmpeg.log"
         url = self.url
-        if url.startswith("dab://"):
-            from . import dab
-            url = dab.resolve(url, DAB["url"])
-        cmd = ffmpeg_command(url, self.dir, self.run, self.kbps)
+        from . import sdr
+        if sdr.is_fm(url):
+            full = ffmpeg_command("-", self.dir, self.run, self.kbps)
+            out_args = full[full.index("-i") + 2:]
+            cmd = sdr.fm_command(self.station_id, sdr.parse_fm(url), out_args)
+        else:
+            if url.startswith("dab://"):
+                from . import dab
+                url = dab.resolve(url, dab_base())
+            cmd = ffmpeg_command(url, self.dir, self.run, self.kbps)
         log.info("tuner %s start: %s", self.station_id, self.url)
         err = open(self.stderr_path, "ab")
         self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -215,22 +228,35 @@ class TunerManager:
             stations = {s["id"]: s for s in self.db.q(
                 "SELECT id,url,always_buffer FROM stations")}
             wanted = {sid for sid in stations if self.wanted(sid, now)}
-            # DAB+ : un seul bouquet à la fois ; on garde celui de la radio la plus prioritaire
-            # (enregistrement d'abord, puis l'écoute la plus récente)
-            from . import dab
-            dabs = {sid: dab.parse(stations[sid]["url"]) for sid in wanted if dab.is_dab(stations[sid]["url"])}
-            dabs = {k: v for k, v in dabs.items() if v}
-            if len({ch for ch, _ in dabs.values()}) > 1:
+            # la clé radio ne fait qu'une chose à la fois : un bouquet DAB+ OU une station FM (OU une recherche)
+            from . import sdr
+            res = {sid: sdr.resource(stations[sid]["url"]) for sid in wanted if sdr.is_sdr(stations[sid]["url"])}
+            res = {k: v for k, v in res.items() if v}
+            if sdr.ENGINE.scanning:
+                for sid in res:
+                    wanted.discard(sid)
+            elif len(set(res.values())) > 1:
                 def prio(sid):
                     w = self.wants.get(sid, {})
                     return (any(r.startswith("rec") and u > now for r, u in w.items()), w.get("listen", 0), max(w.values(), default=0))
-                keep = dabs[max(dabs, key=prio)][0]
-                for sid, (ch, _) in dabs.items():
-                    if ch != keep:
+                keep = res[max(res, key=prio)]
+                for sid, r in res.items():
+                    if r != keep:
                         wanted.discard(sid)
                         t = self.tuners.get(sid)
                         if t:
-                            t.last_error = f"récepteur DAB+ occupé sur le canal {keep}"
+                            t.last_error = "clé radio occupée (" + (f"bouquet {keep[1]}" if keep[0] == "dab" else f"FM {keep[1]} MHz") + ")"
+            # arrêter d'abord ce qui n'est plus voulu (libère la clé radio)
+            for sid, t in list(self.tuners.items()):
+                if sid not in wanted:
+                    t.stop()
+                    self.collect(t)
+                    del self.tuners[sid]
+            # welle-cli intégré : relâché une minute après la dernière radio DAB+
+            if any(r[0] == "dab" for sid, r in res.items() if sid in wanted):
+                sdr.ENGINE.last_dab_use = now
+            elif sdr.ENGINE.welle_running() and not sdr.ENGINE.scanning and now - sdr.ENGINE.last_dab_use > 60:
+                sdr.ENGINE.stop_dab()
             # démarrer / relancer
             for sid in wanted:
                 st = stations[sid]
@@ -252,12 +278,6 @@ class TunerManager:
                     except Exception as e:  # OSError, récepteur DAB+ injoignable…
                         t.last_error = str(e) or e.__class__.__name__
                         t.fails += 1
-            # arrêter ce qui n'est plus voulu
-            for sid, t in list(self.tuners.items()):
-                if sid not in wanted:
-                    t.stop()
-                    self.collect(t)
-                    del self.tuners[sid]
             for t in self.tuners.values():
                 n = self.collect(t)
                 if n and t.running() and time.time() - t.started > 30:
