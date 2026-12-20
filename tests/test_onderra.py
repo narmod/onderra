@@ -686,3 +686,36 @@ def test_tune_during_scan(client, monkeypatch):
     from onderra import sources
     st = client.core.db.one("SELECT * FROM stations WHERE id='fm-9'")
     assert sources.refresh_guide_status(client.core.db, st, client.core.settings()) == 0
+
+
+def test_priority_and_key_favorites(client):
+    core = client.core
+    tm = core.tuners
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/rtl.mp3"})
+    client.post("/api/stations/rtl/sources", json={"url": "dab://6A/0xf1"})
+    st = {s["id"]: s for s in core.db.q("SELECT * FROM stations")}
+    now = time.time()
+    tm.want("rtl", "listen", now + 600)
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"].startswith("http")
+    # priorité d'écoute réglée dans l'Admin : DAB+ d'abord
+    client.put("/api/settings", json={"source_priority": {"listen": ["dab", "web", "fm"]}})
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"] == "dab://6A/0xf1"
+    # source fixée dans la fiche, puis retour en automatique
+    client.put("/api/stations/rtl/source", json={"url": "http://127.0.0.1:1/rtl.mp3"})
+    assert client.get("/api/stations/rtl/sources").json()["auto"] is False
+    st = {s["id"]: s for s in core.db.q("SELECT * FROM stations")}
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"].startswith("http")
+    client.put("/api/stations/rtl/source", json={"auto": True})
+    assert client.get("/api/stations/rtl/sources").json()["auto"] is True
+    tm.wants.clear()
+    # une radio de la clé ajoutée sans étoile : liste générale, pas favoris ; jumelle favorite : source ajoutée
+    r = client.post("/api/stations", json={"id": "fm-104-5", "name": "Chérie FM", "url": "fm://104.5", "favorite": False}).json()
+    assert not r.get("merged") and core.db.one("SELECT favorite FROM stations WHERE id='fm-104-5'")["favorite"] == 0
+    r = client.post("/api/stations", json={"id": "dab-6A-f1", "name": "RTL", "url": "dab://6A/0xf2", "favorite": False}).json()
+    assert r.get("merged") and r["id"] == "rtl"
+    # anciens favoris venus de la clé : listés puis retirés
+    client.post("/api/stations", json={"id": "fm-99-8", "name": "FM 99.8", "url": "fm://99.8"})
+    assert [x["id"] for x in client.get("/api/radio/key-favorites").json()] == ["fm-99-8"]
+    assert client.post("/api/radio/key-favorites/unfavorite").json()["count"] == 1
+    assert client.get("/api/radio/key-favorites").json() == []
+    tm.shutdown()

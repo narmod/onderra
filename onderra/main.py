@@ -33,6 +33,7 @@ DEFAULTS = {
     "buffer_hours": 3,          # tampon des stations favorites
     "demand_minutes": 60,       # tampon des autres stations écoutées
     "sport_on_air": True,       # sport en direct : écouter par l'antenne (DAB+/FM) si la radio y est captée
+    "source_priority": {"listen": ["web", "dab", "fm"], "record": ["web", "dab", "fm"], "sport": ["fm", "dab", "web"]},  # Admin › Priorité des flux
     "linger_minutes": 10,       # récepteur gardé actif après l'écoute (zapping)
     "preroll_minutes": 5,       # préchargement avant une émission préférée
     "buffer_kbps": 96,          # qualité du tampon (AAC)
@@ -887,7 +888,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.post("/api/radio/add-found")
     def radio_add_found(request: Request, body: dict = Body(default={})):
         """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
-        return add_found(body.get("kind"))
+        return add_found(body.get("kind"), favorite=False)
 
     scan_all_state = {"running": False, "step": "", "report": db.get("scan_all_report")}
 
@@ -898,7 +899,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         if scan_all_state["running"] or dab.scan_state["running"] or sdr.fm_scan_state["running"]:
             raise HTTPException(409, "une recherche est déjà en cours")
         guard_scan()
-        favorite = bool(body.get("favorite", False))
+        favorite = False  # règle d'Arnaud : liste générale, pas les favoris (sauf radio déjà favorite : source ajoutée)
 
         def run():
             scan_all_state.update(running=True, step="Recherche DAB+ (canaux 5A à 13F)")
@@ -929,6 +930,29 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         time.sleep(0.2)
         return scan_all_state
 
+    def key_only_favorites() -> list[dict]:
+        """Favoris venus de la clé (fm-/dab-, sans source internet, sans émission ni enregistrement)."""
+        out = []
+        for st in db.q("SELECT * FROM stations WHERE favorite=1 AND (id LIKE 'fm-%' OR id LIKE 'dab-%')"):
+            if any(x["kind"] == "web" for x in multisource.sources_of(st)) or st.get("always_buffer"):
+                continue
+            if db.one("SELECT 1 FROM shows WHERE station_id=?", (st["id"],)) or db.one("SELECT 1 FROM recordings WHERE station_id=?", (st["id"],)):
+                continue
+            out.append({"id": st["id"], "name": st["name"]})
+        return out
+
+    @app.get("/api/radio/key-favorites")
+    def key_favorites():
+        return key_only_favorites()
+
+    @app.post("/api/radio/key-favorites/unfavorite")
+    def key_favorites_off(request: Request):
+        require_admin(request)
+        ids = [x["id"] for x in key_only_favorites()]
+        for i in ids:
+            db.x("UPDATE stations SET favorite=0 WHERE id=?", (i,))
+        return {"count": len(ids)}
+
     @app.post("/api/radio/scan-stop")
     def radio_scan_stop():
         """Arrête la recherche DAB+/FM en cours (les radios déjà trouvées sont gardées)."""
@@ -946,7 +970,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.get("/api/stations/{sid}/sources")
     def station_sources(sid: str, suggest: bool = False):
         st = station_or_404(sid)
-        out = {"sources": multisource.sources_of(st), "status": core.tuners.status(sid), "suggestions": [], "error": None}
+        out = {"sources": multisource.sources_of(st), "status": core.tuners.status(sid), "suggestions": [], "error": None,
+               "auto": st.get("source_mode") != "fixed"}
         if suggest:
             have = multisource.all_urls(db)
             for f in radio_found():  # trouvées par la clé
@@ -980,11 +1005,15 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.put("/api/stations/{sid}/source")
     def station_source_use(sid: str, body: dict = Body(...)):
         st = station_or_404(sid)
+        if body.get("auto"):  # revenir à la priorité des flux réglée dans l'Admin
+            db.x("UPDATE stations SET source_mode=NULL WHERE id=?", (sid,))
+            core.tuners.fallback.pop(sid, None)
+            return enrich(station_or_404(sid))
         url = body.get("url")
         if url not in {s["url"] for s in multisource.sources_of(st)}:
             raise HTTPException(400, "source inconnue pour cette radio")
         lst = multisource.sources_of(st)  # garde l'ancienne source dans la liste
-        db.x("UPDATE stations SET url=?, sources=? WHERE id=?", (url, multisource.dump(lst), sid))
+        db.x("UPDATE stations SET url=?, sources=?, source_mode='fixed' WHERE id=?", (url, multisource.dump(lst), sid))
         core.tuners.fallback.pop(sid, None)
         core.tuners.notes.pop(sid, None)
         return enrich(station_or_404(sid))

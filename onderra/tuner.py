@@ -272,36 +272,53 @@ class TunerManager:
         return bool(st) and any(s["kind"] != "web" for s in sources_of(st))
 
     def is_live_sport(self, sid: str, now: float) -> bool:
-        if not self.settings().get("sport_on_air", True):
-            return False
         g = self.db.one("SELECT title, subtitle, description FROM guide WHERE station_id=? AND start<=? AND end>? "
                         "ORDER BY start DESC LIMIT 1", (sid, now, now))
         return bool(g and SPORT_RE.search(" ".join(filter(None, (g["title"], g["subtitle"], g["description"])))))
 
+    def priority(self, use: str) -> list[str]:
+        """Ordre des types de flux (Admin › Priorité des flux) pour « listen », « record » ou « sport »."""
+        default = {"listen": ["web", "dab", "fm"], "record": ["web", "dab", "fm"], "sport": ["fm", "dab", "web"]}[use]
+        got = (self.settings().get("source_priority") or {}).get(use) or default
+        got = [k for k in got if k in ("web", "dab", "fm")]
+        return got + [k for k in default if k not in got]
+
+    @staticmethod
+    def pick(srcs: list[dict], order: list[str], prefer: str | None = None) -> str | None:
+        """Première source selon l'ordre des types ; à type égal, celle choisie dans la fiche."""
+        for k in order:
+            same = [s["url"] for s in srcs if s["kind"] == k]
+            if same:
+                return prefer if prefer in same else same[0]
+        return None
+
     def choose_sources(self, stations: dict, wanted: set, now: float) -> dict[str, str]:
         """Source utilisée par chaque radio voulue.
 
-        - celle choisie dans la fiche ;
-        - pour un enregistrement, internet d'abord (la clé reste libre, pas de souci de réception) ;
-        - si le flux tombe (3 échecs de suite), bascule 10 min sur l'autre type de source (antenne ↔ internet).
+        - écoute : la source fixée dans la fiche, sinon la première selon la priorité « écoute » ;
+        - sport en direct écouté : priorité « sport » (antenne d'abord par défaut, moins de retard) ;
+        - enregistrement : priorité « enregistrement » (internet d'abord par défaut : la clé reste libre) ;
+        - si le flux tombe (3 échecs de suite), bascule 10 min sur la source suivante d'un autre type.
         """
         from .multisource import kind_of, sources_of
         urls = {}
         for sid in wanted:
             st = stations[sid]
             srcs = sources_of(st)
-            web = [s["url"] for s in srcs if s["kind"] == "web"]
-            air = [s["url"] for s in srcs if s["kind"] != "web"]
-            u = st["url"]
+            fixed = st.get("source_mode") == "fixed"
             rec = any(r.startswith("rec") and t > now for r, t in self.wants.get(sid, {}).items())
             listen = self.wants.get(sid, {}).get("listen", 0) > now
-            if listen and air and self.is_live_sport(sid, now):
-                if kind_of(u) == "web":
-                    u = air[0]  # sport en direct écouté : l'antenne a bien moins de retard qu'internet
-            elif rec and kind_of(u) != "web" and web:
-                u = web[0]
+            if listen and self.is_live_sport(sid, now) and self.settings().get("sport_on_air", True):
+                order = self.priority("sport")
+            elif rec:
+                order = self.priority("record")
+            elif fixed:
+                order = [kind_of(st["url"])] + [k for k in self.priority("listen") if k != kind_of(st["url"])]
+            else:
+                order = self.priority("listen")
+            u = self.pick(srcs, order, st["url"]) or st["url"]
             fb = self.fallback.get(sid)
-            if fb and fb[1] > now and fb[0] in web + air:
+            if fb and fb[1] > now and any(x["url"] == fb[0] for x in srcs):
                 u = fb[0]
             else:
                 if fb:
@@ -309,12 +326,12 @@ class TunerManager:
                     self.notes.pop(sid, None)
                 t = self.tuners.get(sid)
                 if t and t.url == u and t.fails >= self.FAILS_BEFORE_FALLBACK:
-                    alt = air if kind_of(u) == "web" else web
+                    alt = self.pick([x for x in srcs if x["kind"] != kind_of(u)], order)
                     if alt:
-                        log.warning("tuner %s : %s en panne, bascule sur %s", sid, u, alt[0])
+                        log.warning("tuner %s : %s en panne, bascule sur %s", sid, u, alt)
                         self.notes[sid] = "flux en panne (" + (t.last_error or "?")[:80] + "), bascule " + \
-                            ("sur l'antenne" if kind_of(u) == "web" else "sur internet")
-                        u = alt[0]
+                            ("sur internet" if kind_of(alt) == "web" else "sur l'antenne")
+                        u = alt
                         self.fallback[sid] = (u, now + self.FALLBACK_SECONDS)
             urls[sid] = u
         return urls
@@ -323,7 +340,7 @@ class TunerManager:
         now = now or time.time()
         with self.lock:
             stations = {s["id"]: s for s in self.db.q(
-                "SELECT id,url,sources,codec,bitrate,always_buffer FROM stations")}
+                "SELECT id,url,sources,codec,bitrate,always_buffer,source_mode FROM stations")}
             wanted = {sid for sid in stations if self.wanted(sid, now)}
             self.busy.clear()
             urls = self.choose_sources(stations, wanted, now)

@@ -1086,6 +1086,12 @@ function stationSettings(id) {
       } else if ((b = e.target.closest("[data-srcadd]"))) {
         const src = JSON.parse(b.dataset.srcadd); b.disabled = true;
         try { await api(`stations/${encodeURIComponent(id)}/sources`, { method: "POST", body: src }); toast("Source ajoutée"); loadSources(card, id); } catch (err) { toast(err.message); b.disabled = false; }
+      } else if ((b = e.target.closest("[data-srcauto]"))) {
+        try {
+          const ns = await api(`stations/${encodeURIComponent(id)}/source`, { method: "PUT", body: { auto: true } });
+          const i = S.stations.findIndex((x) => x.id === id); if (i >= 0) S.stations[i] = ns;
+          toast("Source automatique (priorité des flux)"); loadSources(card, id);
+        } catch (err) { toast(err.message); }
       } else if ((b = e.target.closest("[data-srcuse]"))) {
         try {
           const ns = await api(`stations/${encodeURIComponent(id)}/source`, { method: "PUT", body: { url: b.dataset.srcuse } });
@@ -1103,8 +1109,10 @@ async function loadSources(card, id, suggest) {
   try { r = await api(`stations/${encodeURIComponent(id)}/sources${suggest ? "?suggest=1" : ""}`); } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
   const kk = (k) => ({ dab: "DAB+", fm: "FM", web: "Internet" })[k];
   const live = r.status && r.status.running ? r.status.source : null;
-  let html = r.sources.map((s) => `<div class="src ${s.active ? "on" : ""}" data-srcuse="${esc(s.url)}"><span class="k">${kk(s.kind)}</span>
-    <span class="l">${esc(s.label)}${s.active ? " · choisie" : ""}${live === s.url && !s.active ? " · reçue en ce moment" : ""}<small>${esc(s.url)}${s.origin ? " · " + esc(s.origin) : ""}</small></span>
+  let html = `<div class="src ${r.auto ? "on" : ""}" data-srcauto><span class="k">Auto</span>
+    <span class="l">Automatique${r.auto ? " · choisi" : ""}<small>suit la priorité des flux (Administration) : écoute, enregistrement, sport en direct</small></span></div>`;
+  html += r.sources.map((s) => `<div class="src ${s.active && !r.auto ? "on" : ""}" data-srcuse="${esc(s.url)}"><span class="k">${kk(s.kind)}</span>
+    <span class="l">${esc(s.label)}${s.active && !r.auto ? " · choisie" : ""}${live === s.url && !s.active ? " · reçue en ce moment" : ""}<small>${esc(s.url)}${s.origin ? " · " + esc(s.origin) : ""}</small></span>
     ${r.sources.length > 1 ? `<button data-srcdel="${esc(s.url)}" aria-label="Retirer cette source">×</button>` : ""}</div>`).join("");
   if (r.status && r.status.note) html += `<p class="muted" style="font-size:13px;margin:4px 0 8px">${srcBadge(r.status)}${esc(r.status.note)}</p>`;
   if (suggest) {
@@ -1158,9 +1166,20 @@ function guideRow(g) {
 views.admin = async (v, focus) => {
   const status = await api("admin/status");
   if (!status.ok) { try { await adminLogin(); } catch (e) { v.innerHTML = `<div class="empty"><b>Administration</b>Mot de passe demandé.<div style="margin-top:12px"><a class="btn small" href="#/admin">Réessayer</a></div></div>`; return; } }
-  const [data, dups, glog] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => [])]);
+  const [data, dups, glog, keyFav, sets] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => []),
+    api("radio/key-favorites").catch(() => []), api("state").then((x) => x.settings || {}).catch(() => ({}))]);
   S.admin = data;
   const KN = { dab: "DAB+", fm: "FM", web: "internet" };
+  const PDEF = { listen: ["web", "dab", "fm"], record: ["web", "dab", "fm"], sport: ["fm", "dab", "web"] };
+  const prio = Object.assign({}, PDEF, sets.source_priority || {});
+  const PUSE = { listen: "Écoute", record: "Enregistrement", sport: "Sport en direct" };
+  const prioSel = (use, i) => `<select data-prio="${use}" data-i="${i}">${["web", "dab", "fm"].map((k) => `<option value="${k}" ${prio[use][i] === k ? "selected" : ""}>${KN[k]}</option>`).join("")}</select>`;
+  const prioHtml = `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Priorité des flux</h3><button class="btn small" data-prio-save>Enregistrer</button></div>
+    <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour les radios réglées sur « Automatique » (fiche ⋯ › Sources) : quel flux essayer d'abord, puis ensuite. Si un flux tombe en panne, Onderra passe au suivant. La clé ne capte qu'un bouquet DAB+ ou une fréquence FM à la fois : un enregistrement garde toujours la priorité sur la clé.</p>
+    <div class="adm-list">${Object.keys(PUSE).map((use) => `<div class="adm-row"><div class="adm-main"><b>${PUSE[use]}</b></div>
+      <div class="adm-act" style="gap:6px">${[0, 1, 2].map((i) => (i ? "› " : "") + prioSel(use, i)).join(" ")}</div></div>`).join("")}</div></section>`;
+  const keyFavHtml = keyFav.length ? `<div class="adm-box" style="margin-bottom:12px"><p style="font-size:14px;margin:0 0 10px">${keyFav.length} radio(s) FM/DAB+ venues de la clé sont dans vos favoris (ajoutées avant la nouvelle règle) : ${keyFav.slice(0, 8).map((x) => esc(x.name)).join(", ")}${keyFav.length > 8 ? "…" : ""}. Elles n'ont ni flux internet, ni émission suivie, ni enregistrement.</p>
+    <button class="btn ghost small" data-keyfavoff>Les retirer des favoris (elles restent dans Explorer)</button></div>` : "";
   const dupHtml = dups.length ? `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Doublons à rassembler</h3></div>
     <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Ces fiches semblent être la même radio. « Rassembler » n'en garde qu'une, avec toutes les sources (internet, DAB+, FM), les émissions, les enregistrements et la grille.</p>
     <div class="adm-list">${dups.map((g) => `<div class="adm-row"><div class="adm-main"><b>${g.map((x) => esc(x.name) + ` <span class="sbadge">${KN[x.kind]}</span>`).join(" · ")}</b></div>
@@ -1170,9 +1189,11 @@ views.admin = async (v, focus) => {
     <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour chaque radio favorite : d'où vient sa grille et ce qu'Onderra a trouvé. « Régler » permet de changer de source ou de décrire un lecteur sur mesure pour le site de la radio.</p>
     <div class="adm-list">${data.stations.map(guideRow).join("") || '<div class="empty">Aucune radio favorite.</div>'}</div></section>
     ${dupHtml}
+    ${prioHtml}
     ${guideLogHtml(glog)}
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small" data-scanall>Tout scanner</button><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button></div></div>
+      ${keyFavHtml}
       <div id="scanall"></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Mot de passe administrateur</h3></div>
@@ -1199,25 +1220,39 @@ views.admin = async (v, focus) => {
     }
     if ((b = t.closest("[data-scanstop]"))) { await api("radio/scan-stop", { method: "POST" }).catch(() => {}); toast("Arrêt de la recherche (les radios trouvées sont gardées)…"); return; }
     if ((b = t.closest("[data-scanall]"))) {
-      if (!confirm("Tout scanner : recherche DAB+ puis FM (10 à 15 minutes, la clé ne sert qu'à ça pendant ce temps), puis ajout des radios trouvées. Une radio déjà connue reçoit seulement la nouvelle source. Lancer ?")) return;
-      const fav = confirm("Mettre les nouvelles radios dans « Mes radios » (écran d'accueil) ?\n\nOK = oui ; Annuler = elles restent dans Explorer (filtres DAB+ / FM), à ajouter une par une avec l'étoile.");
+      if (!confirm("Tout scanner : recherche DAB+ puis FM (10 à 15 minutes, la clé ne sert qu'à ça pendant ce temps).\n\nLes nouvelles radios vont dans la liste générale (Explorer › DAB+ / FM), pas dans vos favoris. Une radio déjà dans vos favoris reçoit seulement la nouvelle source. Lancer ?")) return;
       b.disabled = true;
-      try { await api("radio/scan-all", { method: "POST", body: { favorite: fav } }); } catch (err) { toast(err.message); }
+      try { await api("radio/scan-all", { method: "POST", body: {} }); } catch (err) { toast(err.message); }
       b.disabled = false; return scanAllPanel(v);
     }
     if ((b = t.closest("[data-dabscan]"))) { b.disabled = true; try { await api("dab/scan", { method: "POST", body: {} }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
     if ((b = t.closest("[data-fmscan]"))) { b.disabled = true; try { await api("fm/scan", { method: "POST" }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
     if ((b = t.closest("[data-radioall]"))) {
       b.disabled = true; b.textContent = "Ajout…";
-      try { const r = await api("radio/add-found", { method: "POST", body: {} }); toast(`${r.added.length} radio(s) ajoutée(s)` + (r.linked.length ? `, ${r.linked.length} rattachée(s) à une fiche existante` : "")); } catch (err) { toast(err.message); }
+      try { const r = await api("radio/add-found", { method: "POST", body: {} }); toast(`${r.added.length} radio(s) ajoutée(s) à la liste (Explorer)` + (r.linked.length ? `, ${r.linked.length} rattachée(s) à une fiche existante` : "")); } catch (err) { toast(err.message); }
       return dabPanel(v);
     }
     if ((b = t.closest("[data-dabadd]"))) {
       const f = JSON.parse(b.dataset.dabadd); b.disabled = true;
       const id = f.kind === "fm" ? `fm-${String(f.sid).replace(".", "-")}` : `dab-${f.channel}-${f.sid.replace(/^0x/, "")}`;
-      try { const st = await api("stations", { method: "POST", body: { id, name: f.name, url: f.url, tags: f.kind, country: "FR" } }); toast(st.merged ? `${f.name} rattachée à « ${st.name} »` : `${f.name} ajoutée à vos radios`); dabPanel(v); }
+      try { const st = await api("stations", { method: "POST", body: { id, name: f.name, url: f.url, tags: f.kind, country: "FR", favorite: false } });
+        toast(st.merged ? `Source ajoutée à « ${st.name} »` : `${f.name} ajoutée à la liste (Explorer › ${f.kind === "fm" ? "FM" : "DAB+"}) ; l'étoile la met dans vos favoris`); dabPanel(v); }
       catch (err) { toast(err.message); b.disabled = false; }
       return;
+    }
+    if ((b = t.closest("[data-prio-save]"))) {
+      const out = {};
+      for (const use of Object.keys(PUSE)) {
+        out[use] = [0, 1, 2].map((i) => v.querySelector(`[data-prio="${use}"][data-i="${i}"]`).value);
+        if (new Set(out[use]).size !== 3) return toast(`${PUSE[use]} : choisissez internet, DAB+ et FM une fois chacun`);
+      }
+      try { await api("settings", { method: "PUT", body: { source_priority: out } }); toast("Priorité des flux enregistrée"); } catch (err) { toast(err.message); }
+      return;
+    }
+    if ((b = t.closest("[data-keyfavoff]"))) {
+      if (!confirm(`Retirer ${keyFav.length} radio(s) FM/DAB+ de vos favoris ? Elles restent dans Explorer et l'étoile les remet en favori.`)) return;
+      try { const r = await api("radio/key-favorites/unfavorite", { method: "POST" }); toast(`${r.count} radio(s) retirée(s) des favoris`); S.stations = await api("stations"); } catch (err) { toast(err.message); }
+      return reload();
     }
     if ((b = t.closest("[data-admall]"))) { b.disabled = true; b.textContent = "Lecture…"; try { await api("guide/refresh", { method: "POST" }); } catch (err) { toast(err.message); } return reload(); }
     if ((b = t.closest("[data-admpw]"))) {
