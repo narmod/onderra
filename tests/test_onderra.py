@@ -440,3 +440,10 @@ def test_fm_helpers_and_arbitration(client, monkeypatch, tmp_path):
     core.tuners.tick()
     assert started == ["fm 97.3"]
     core.tuners.shutdown()
+
+
+def test_dab_slide_endpoint(client):
+    assert client.get("/api/stations/x/slide").status_code == 404
+    client.core.slides["x"] = ("abc", b"\x89PNG" + b"0" * 300, "image/png")
+    r = client.get("/api/stations/x/slide?h=abc")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"

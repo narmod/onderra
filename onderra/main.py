@@ -58,6 +58,7 @@ class App:
         self.tuners = TunerManager(self.db, self.buffer_dir, self.settings)
         self.recorder = Recorder(self.db, self.tuners, data / "recordings", self.settings)
         self._stop = threading.Event()
+        self.slides: dict[str, tuple[str, bytes, str]] = {}   # diaporama DAB+ : station → (empreinte, image, type)
 
     def settings(self) -> dict:
         if self._settings_cache is None:
@@ -89,6 +90,21 @@ class App:
         self.tuners.start()
         self.recorder.start()
         threading.Thread(target=self._background, name="background", daemon=True).start()
+
+    def fetch_slide(self, sid: str, service: str) -> str | None:
+        """Image du diaporama DAB+ (pochette, animateur…) gardée en mémoire ; renvoie son adresse dans l'app."""
+        import hashlib
+        try:
+            import httpx
+            r = httpx.get(f"{tuner.dab_base()}/slide/{service}", timeout=5)
+        except Exception:
+            return None
+        ctype = r.headers.get("content-type", "")
+        if r.status_code != 200 or not ctype.startswith("image/") or len(r.content) < 200:
+            return None
+        h = hashlib.sha1(r.content).hexdigest()[:10]
+        self.slides[sid] = (h, r.content, ctype)
+        return f"api/stations/{sid}/slide?h={h}"
 
     def shutdown(self) -> None:
         self._stop.set()
@@ -162,10 +178,12 @@ class App:
                         svc = {}
                     for sid, p in dab_tuners.items():
                         title = (svc.get(p[1]) or {}).get("dls") if p else None
-                        if title:
-                            prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
-                            if not prev or prev["title"] != title:
-                                self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", (sid, now, title))
+                        img = self.fetch_slide(sid, p[1]) if p else None
+                        prev = self.db.one("SELECT title, at, image FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
+                        if title and (not prev or prev["title"] != title):
+                            self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image) VALUES(?,?,?,?)", (sid, now, title, img))
+                        elif img and prev and prev["image"] != img:
+                            self.db.x("UPDATE nowplaying SET image=? WHERE station_id=? AND at=?", (img, sid, prev["at"]))
                 # FM : RadioText (sinon nom de la station) lu par redsea
                 for sid, t in list(self.tuners.tuners.items()):
                     if sdr.is_fm(t.url) and t.running() and now - last_icy.get(sid, 0) > 20:
@@ -625,6 +643,13 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 "items": [{k: i.get(k) for k in ("start", "end", "title", "subtitle", "hosts")} for i in items[:60]]}
 
     # ------------------------------------------------------------ tuner DAB+
+    @app.get("/api/stations/{sid}/slide")
+    def station_slide(sid: str):
+        sl = core.slides.get(sid)
+        if not sl:
+            raise HTTPException(404, "pas d'image DAB+ pour cette radio")
+        return Response(sl[1], media_type=sl[2], headers={"Cache-Control": "public, max-age=86400"})
+
     @app.get("/api/dab/status")
     def dab_status():
         base = tuner.dab_base()
