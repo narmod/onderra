@@ -786,3 +786,52 @@ def test_link_directory(client, monkeypatch):
     res = client.post("/api/stations/fm-100-1/directory", json=r["results"][0]).json()
     assert res["source"] and res["station"]["name"] == "XYZ"
     assert client.get("/api/stations/fm-100-1/directory").json()["linked"]["name"] == "NRJ"
+
+
+def test_images_right_station(client):
+    from onderra import artwork
+    # pas de pochette pour un nom de radio / d'émission, ni pour une réponse Deezer qui n'est pas le morceau
+    assert artwork.track_art("RTL - Les Grosses Têtes", avoid=["RTL", "Les Grosses Têtes"]) == (None, None)
+    d = {"title": "Bohemian Rhapsody (Remastered 2011)", "artist": {"name": "Queen"}}
+    assert artwork._same_track(d, "Queen", "Bohemian Rhapsody")
+    assert not artwork._same_track({"title": "Les Grosses Têtes", "artist": {"name": "Philippe Bouvard"}}, "RTL", "Les Grosses Têtes")
+    # image commune à plusieurs émissions différentes d'une radio : retirée (logo à la place)
+    core = client.core
+    now = time.time()
+    rows = [("rtl", now, now + 3600, "Matin", "https://x/generic.jpg"), ("rtl", now + 3600, now + 7200, "Midi", "https://x/generic.jpg"),
+            ("rtl", now + 7200, now + 9000, "Soir", "https://x/soir.jpg")]
+    for r in rows:
+        core.db.x("INSERT INTO guide(station_id,start,end,title,image) VALUES(?,?,?,?,?)", r)
+    artwork.clean_shared_images(core.db)
+    imgs = {r["title"]: r["image"] for r in core.db.q("SELECT title,image FROM guide WHERE station_id='rtl'")}
+    assert imgs == {"Matin": "", "Midi": "", "Soir": "https://x/soir.jpg"}
+    # logo choisi à la main, servi depuis le serveur, puis retour au logo automatique
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/rtl.mp3"})
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 300
+    st = client.post("/api/stations/rtl/logo", content=png, headers={"Content-Type": "image/png"}).json()
+    assert st["art"].startswith("api/images/own-rtl-")
+    got = client.get("/" + st["art"])
+    assert got.status_code == 200 and got.content == png
+    assert client.post("/api/stations/rtl/logo", content=b"<svg onload=x>").status_code == 400
+    assert client.get("/api/images/..%2Fonderra.db").status_code == 404
+    assert client.delete("/api/stations/rtl/logo").json()["art"] in (None, "")
+    core.tuners.shutdown()
+
+
+def test_now_details(client, monkeypatch):
+    from onderra import details
+    assert details.guests_of("Invités : Marie Curie et Albert Camus. Avec Yves Calvi", ["Yves Calvi"]) == ["Marie Curie", "Albert Camus"]
+    seen = []
+    monkeypatch.setattr(details, "person", lambda db, n, c, ok=details.PERSON_OK: (seen.append(n), {"name": n, "extract": "x", "description": "journaliste"})[1])
+    monkeypatch.setattr(details, "show", lambda db, t, s, c: None)
+    core = client.core
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/rtl.mp3"})
+    now = time.time()
+    core.db.x("INSERT INTO guide(station_id,start,end,title,hosts,description) VALUES('rtl',?,?,'RTL Matin','Yves Calvi',"
+              "'Invité : Jean Dupont.')", (now - 60, now + 3600))
+    core.db.x("INSERT INTO nowplaying(station_id,at,title) VALUES('rtl',?,'RTL - RTL Matin')", (now - 30,))
+    d = client.get("/api/stations/rtl/details").json()
+    assert d["show"]["title"] == "RTL Matin" and d["show"]["description"] == "Invité : Jean Dupont."
+    assert [h["name"] for h in d["hosts"]] == ["Yves Calvi"] and [g["name"] for g in d["guests"]] == ["Jean Dupont"]
+    assert d["track"] is None  # « RTL - RTL Matin » n'est pas un morceau
+    core.tuners.shutdown()

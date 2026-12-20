@@ -140,8 +140,59 @@ def resolve_station_logo(db: DB, station: dict, client: httpx.Client | None = No
     finally:
         if own:
             client.close()
-    db.x("UPDATE stations SET logo=?, logo_checked=? WHERE id=?", (logo, time.time(), station["id"]))
+    db.x("UPDATE stations SET logo=?, logo_checked=?, logo_file=NULL WHERE id=?", (logo, time.time(), station["id"]))
     return logo
+
+
+IMG_EXT = {b"\x89PNG": "png", b"\xff\xd8\xff": "jpg", b"GIF8": "gif", b"RIFF": "webp"}
+IMG_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,80}\.(png|jpg|gif|webp)$")
+
+
+def image_ext(data: bytes) -> str | None:
+    for magic, ext in IMG_EXT.items():
+        if data.startswith(magic) and (ext != "webp" or data[8:12] == b"WEBP"):
+            return ext
+    return None
+
+
+def safe_id(sid: str) -> str:
+    return re.sub(r"[^a-z0-9-]+", "-", sid.lower()).strip("-")[:40] or "x"
+
+
+def save_image(folder, prefix: str, data: bytes, keep: int = 3) -> str | None:
+    """Enregistre une image (PNG, JPEG, GIF, WebP) dans data/images ; renvoie son adresse dans l'app."""
+    import hashlib
+    ext = image_ext(data)
+    if not ext or len(data) > 3 * 1024 * 1024:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{prefix}-{hashlib.sha1(data).hexdigest()[:10]}.{ext}"
+    path = folder / name
+    if not path.exists():
+        path.write_bytes(data)
+    olds = sorted(folder.glob(f"{prefix}-*.*"), key=lambda f: f.stat().st_mtime)
+    for old in olds[:-keep]:
+        if old.name != name:
+            old.unlink(missing_ok=True)
+    return f"api/images/{name}"
+
+
+def cache_logos(db: DB, folder, max_items: int = 10) -> int:
+    """Copie locale des logos trouvés : ils s'affichent même si le site d'origine change ou tombe."""
+    n = 0
+    todo = db.q("SELECT id, logo FROM stations WHERE logo IS NOT NULL AND logo<>'' AND logo_file IS NULL LIMIT ?", (max_items,))
+    if not todo:
+        return 0
+    with httpx.Client(headers=HEADERS, follow_redirects=True) as c:
+        for st in todo:
+            try:
+                r = c.get(st["logo"], timeout=15)
+                local = save_image(folder, "logo-" + safe_id(st["id"]), r.content, keep=1) if r.status_code == 200 else None
+            except Exception:
+                local = None
+            db.x("UPDATE stations SET logo_file=? WHERE id=?", (local or "", st["id"]))
+            n += 1 if local else 0
+    return n
 
 
 def fill_station_logos(db: DB, max_items: int = 10) -> int:
@@ -159,9 +210,30 @@ def fill_station_logos(db: DB, max_items: int = 10) -> int:
     return n
 
 
-def fill_guide_images(db: DB, max_items: int = 30) -> int:
-    """Visuel de chaque émission (og:image de sa page), pour les émissions des prochaines 24 h."""
+def clean_shared_images(db: DB) -> int:
+    """Retire les images qui servent à plusieurs émissions différentes d'une même radio (image générique ou
+    d'une autre émission) et marque « sans image » les émissions dont la page est commune à plusieurs émissions."""
     now = time.time()
+    n = 0
+    photos = {v[0] for v in (db.get("host_photos", {}) or {}).values() if v and v[0]}
+    for g in db.q("SELECT station_id, image FROM guide WHERE image IS NOT NULL AND image<>'' AND end > ? "
+                  "GROUP BY station_id, image HAVING COUNT(DISTINCT title) > 1", (now - 8 * 86400,)):
+        if g["image"] in photos:  # photo d'un animateur : normale sur plusieurs de ses émissions
+            continue
+        n += db.x("UPDATE guide SET image='' WHERE station_id=? AND image=?", (g["station_id"], g["image"]))
+    for g in db.q("SELECT station_id, url FROM guide WHERE url IS NOT NULL AND end > ? GROUP BY station_id, url "
+                  "HAVING COUNT(DISTINCT title) > 1", (now - 6 * 3600,)):
+        db.x("UPDATE guide SET image='' WHERE station_id=? AND url=? AND image IS NULL", (g["station_id"], g["url"]))
+    return n
+
+
+def fill_guide_images(db: DB, max_items: int = 30) -> int:
+    """Visuel de chaque émission (og:image de sa page), pour les émissions des prochaines 24 h.
+
+    Une page partagée par plusieurs émissions différentes (page de la radio, de la grille…) n'est pas
+    la page d'une émission : son image n'est pas prise (pas d'image plutôt que celle d'une autre émission)."""
+    now = time.time()
+    clean_shared_images(db)
     rows = db.q("SELECT DISTINCT url FROM guide WHERE url IS NOT NULL AND image IS NULL AND end > ? AND start < ? "
                 "LIMIT ?", (now - 6 * 3600, now + 86400, max_items))
     n = 0
@@ -208,6 +280,8 @@ def wikidata_person_photos(names: list[str], client: httpx.Client) -> dict[str, 
     out: dict[str, str] = {}
     for b in r.json()["results"]["bindings"]:
         name = b["name"]["value"]
+        if int((b.get("n") or {}).get("value") or 0) < 1:
+            continue  # homonyme sans métier des médias : pas de photo plutôt qu'une photo d'un inconnu
         if name not in out:
             out[name] = commons_png(b["img"]["value"], 320)
     return out
@@ -247,21 +321,44 @@ def fill_host_photos(db: DB, max_names: int = 25) -> int:
 TRACK = re.compile(r"^\s*(?P<artist>.+?)\s+[-–]\s+(?P<title>.+?)\s*$")
 
 
-def track_art(title: str, client: httpx.Client | None = None) -> tuple[str | None, str | None]:
-    """Pochette d'album et photo d'artiste pour « Artiste - Titre » (API publique Deezer)."""
+def _plain(s: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", re.sub(r"\(.*?\)|\[.*?\]|\bfeat\.?.*$|\bft\.?.*$", " ", s)).strip()
+
+
+def _same_track(d: dict, artist: str, song: str) -> bool:
+    """La réponse Deezer est-elle bien ce morceau ? (sinon pas d'image plutôt qu'une image fausse)"""
+    a, t = _plain(artist), _plain(song)
+    da, dt = _plain((d.get("artist") or {}).get("name", "")), _plain(d.get("title", ""))
+    if not a or not t or not da or not dt:
+        return False
+    art_ok = da == a or da in a or a in da
+    title_ok = dt == t or dt.startswith(t) or t.startswith(dt)
+    return art_ok and title_ok
+
+
+def track_art(title: str, client: httpx.Client | None = None, avoid: tuple | list = ()) -> tuple[str | None, str | None]:
+    """Pochette d'album et photo d'artiste pour « Artiste - Titre » (API publique Deezer).
+
+    Rien quand le texte n'est pas un morceau : nom de la radio ou de l'émission (« RTL - Les Grosses Têtes »),
+    ou quand Deezer répond un autre morceau que celui demandé."""
     m = TRACK.match(title or "")
     if not m:
         return None, None
     artist, song = m.group("artist"), re.sub(r"\(.*?\)", "", m.group("title")).strip()
+    bad = {_plain(x) for x in avoid if x}
+    if _plain(artist) in bad or _plain(song) in bad or _plain(title) in bad:
+        return None, None
     q = f'artist:"{artist}" track:"{song}"'
     own = client is None
     client = client or httpx.Client(headers=HEADERS, follow_redirects=True)
     try:
-        r = client.get("https://api.deezer.com/search", params={"q": q, "limit": 1}, timeout=10)
-        data = (r.json() or {}).get("data") or []
+        r = client.get("https://api.deezer.com/search", params={"q": q, "limit": 5}, timeout=10)
+        data = [d for d in (r.json() or {}).get("data") or [] if _same_track(d, artist, song)]
         if not data:
-            r = client.get("https://api.deezer.com/search", params={"q": f"{artist} {song}", "limit": 1}, timeout=10)
-            data = (r.json() or {}).get("data") or []
+            r = client.get("https://api.deezer.com/search", params={"q": f"{artist} {song}", "limit": 5}, timeout=10)
+            data = [d for d in (r.json() or {}).get("data") or [] if _same_track(d, artist, song)]
         if not data:
             return None, None
         d = data[0]

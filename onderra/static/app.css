@@ -533,3 +533,8 @@ main { padding: 16px 16px calc(var(--tabs-h) + var(--mini-h) + 30px + var(--safe
 #dabbox .adm-list, #ex-results .list{max-height:620px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .mr .thumb{width:62px}
 .scroll-list{max-height:340px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#nowinfo .ni { display: grid; gap: 10px; padding: 12px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); }
+#nowinfo .ni-sec p { margin: 6px 0; font-size: 14px; }
+#nowinfo .ni-p { display: flex; gap: 10px; margin: 6px 0; }
+#nowinfo .ni-p > i { flex: none; width: 48px; height: 48px; border-radius: 50%; background: var(--card2) center/cover; }
+#nowinfo details summary { font-size: 13px; color: var(--muted, #999); cursor: pointer; }

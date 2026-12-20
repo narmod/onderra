@@ -29,7 +29,7 @@ const ICON = {
 // ------------------------------------------------------------------ API
 async function api(path, opts = {}) {
   const o = { headers: {}, ...opts };
-  if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
+  if (o.body && typeof o.body !== "string" && !(o.body instanceof Blob)) { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
   const tok = localStorage.getItem("onderra-admin"); if (tok) o.headers["X-Onderra-Admin"] = tok;
   const r = await fetch("api/" + path, o);
   if (r.status === 401 && !opts.noLogin) { await adminLogin(); return api(path, { ...opts, noLogin: true }); }
@@ -81,6 +81,23 @@ function initials(name) {
 }
 function hue(name) { let h = 0; for (const c of name || "") h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
 function tint(name) { const h = hue(name); return `background-image:linear-gradient(135deg,hsl(${h} 55% 46%),hsl(${(h + 40) % 360} 60% 28%));color:#fff`; }
+function detailsHtml(d) {
+  const ppl = (list, label) => list.length ? `<div class="ni-sec"><div class="lu-k">${label}</div>${list.map((p) => `<div class="ni-p">${p.image ? `<i style="background-image:url('${esc(p.image)}')"></i>` : ""}
+    <div><b>${esc(p.name)}</b>${p.description ? ` <small class="muted">${esc(p.description)}</small>` : ""}${p.extract ? `<details><summary>${esc(p.extract.slice(0, 120))}${p.extract.length > 120 ? "…" : ""}</summary><p>${esc(p.extract)}</p></details>` : ""}
+    ${p.url ? `<a class="link" href="${esc(p.url)}" target="_blank" rel="noopener">Wikipédia ›</a>` : ""}</div></div>`).join("")}</div>` : "";
+  const sh = d.show, w = sh && sh.wiki, t = d.track;
+  const parts = [];
+  if (sh && (sh.description || w)) parts.push(`<div class="ni-sec"><div class="lu-k">L'émission</div><b>${esc(sh.title)}</b>
+    ${sh.description ? `<p>${esc(sh.description)}</p>` : ""}${w && w.extract ? `<details><summary>Sur Wikipédia : ${esc(w.extract.slice(0, 110))}…</summary><p>${esc(w.extract)}</p></details>` : ""}
+    <div class="row" style="gap:10px">${sh.url ? `<a class="link" href="${esc(sh.url)}" target="_blank" rel="noopener">Page de l'émission ›</a>` : ""}${w && w.url ? `<a class="link" href="${esc(w.url)}" target="_blank" rel="noopener">Wikipédia ›</a>` : ""}</div></div>`);
+  parts.push(ppl(d.hosts.filter((p) => p.extract || p.image), "Présentation"));
+  parts.push(ppl(d.guests, "Invités"));
+  if (t) parts.push(`<div class="ni-sec"><div class="lu-k">Le morceau</div><div class="ni-p">${t.image ? `<i style="background-image:url('${esc(t.image)}')"></i>` : ""}<div><b>${esc(t.song)}</b> · ${esc(t.artist)}
+    ${t.wiki && t.wiki.extract ? `<details><summary>${esc(t.wiki.extract.slice(0, 120))}…</summary><p>${esc(t.wiki.extract)}</p></details>` : ""}
+    <div class="row" style="gap:10px"><a class="link" href="${esc(t.deezer)}" target="_blank" rel="noopener">Deezer ›</a>${t.wiki && t.wiki.url ? `<a class="link" href="${esc(t.wiki.url)}" target="_blank" rel="noopener">Wikipédia ›</a>` : ""}</div></div></div></div>`);
+  const html = parts.filter(Boolean).join("");
+  return html ? `<div class="zap-h">En savoir plus</div><div class="ni">${html}</div>` : "";
+}
 function logo(st, cls = "logo") {
   const url = st && (st.art || st.logo || st.favicon);
   return url ? `<div class="${cls} img" style="background-image:url('${esc(url)}')"></div>`
@@ -420,8 +437,24 @@ const P = {
         ${act ? `<div class="row">${act}</div>` : ""}</div></article>`;
     };
     const html = L.prev || L.on || L.next ? `<div class="zap-h">Au programme</div>${card(L.prev, "Avant", "prev")}${card(L.on, "En cours", "on")}${card(L.next, "Ensuite", "next")}` : "";
+    this.loadDetails(w, L.on);
     if (html === this.lineHtml) return;
     this.lineHtml = html; box.innerHTML = html;
+  },
+  // « En savoir plus » : émission, présentateurs, invités, morceau (grille, page de l'émission, Wikipédia)
+  loadDetails(w, on) {
+    const box = $("#nowinfo"); if (!box) return;
+    if (w == null || !this.cur || this.cur.kind !== "live") { if (box.innerHTML) box.innerHTML = ""; this.detKey = null; return; }
+    const tr = this.trackObjAt(w);
+    const key = `${this.cur.id}|${on ? on.start : ""}|${tr ? tr.title : ""}`;
+    if (key === this.detKey) return;
+    this.detKey = key;
+    clearTimeout(this.detTimer);
+    this.detTimer = setTimeout(async () => {
+      let d; try { d = await api(`stations/${encodeURIComponent(this.cur.id)}/details?at=${Math.round(w)}`); } catch (_) { return; }
+      if (this.detKey !== key) return;
+      box.innerHTML = detailsHtml(d);
+    }, 1200);
   },
   zapList() {
     const lingerS = (+S.settings.linger_minutes || 10) * 60;
@@ -1051,6 +1084,10 @@ function stationSettings(id) {
       <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn ghost small" data-sheet-act="suggest">Chercher d'autres sources</button><button class="btn ghost small" data-sheet-act="addurl">Ajouter une adresse</button><button class="btn ghost small" data-sheet-act="dirlink">Associer à l'annuaire…</button></div>
       <div data-dirbox></div>
       <div class="hint">Touchez une source pour l'écouter. Les enregistrements passent par internet quand la radio en a un, et basculent sur l'antenne si le flux tombe (si la clé est libre). Le sport en direct s'écoute par l'antenne.</div></div>
+    <div class="field"><label>Logo</label><div class="row" style="gap:10px;align-items:center">${logo(st, "thumb")}
+      <label class="btn ghost small" style="cursor:pointer">Choisir une image…<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" data-logofile hidden></label>
+      ${st.logo_custom ? '<button class="btn ghost small" data-sheet-act="logoauto">Logo automatique</button>' : ""}</div>
+      <div class="hint">Sans image choisie, Onderra prend le logo officiel (Wikidata, site de la radio) et en garde une copie sur le serveur.</div></div>
     <label class="switch"><span><b>Tampon permanent</b><br><small class="muted">Toujours reçue par le serveur : retour en arrière de ${S.settings.buffer_hours} h dès l'ouverture. Consomme ~${Math.round((S.settings.buffer_kbps || 96) * 0.45)} Mo/h de disque, effacés au fil de l'eau.</small></span><input type="checkbox" name="always" ${st.always_buffer ? "checked" : ""}></label>
     <div class="field"><label>Grille des programmes</label><a class="btn ghost small" href="#/admin/${encodeURIComponent(id)}" data-sheet-act="admin">Choisir la source ou régler un lecteur sur mesure ›</a></div>
     ${others.length ? `<div class="field"><label>Rassembler un doublon dans cette fiche</label><div class="row" style="gap:8px"><select name="merge" style="flex:1"><option value="">Choisir une radio…</option>${others.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join("")}</select><button class="btn ghost small" data-sheet-act="merge">Rassembler</button></div>
@@ -1061,6 +1098,10 @@ function stationSettings(id) {
     if (act === "admin") { closeSheet(); return; }
     if (act === "suggest") return loadSources(card, id, true);
     if (act === "dirlink") return dirLink(card, id);
+    if (act === "logoauto") {
+      try { const ns = await api(`stations/${encodeURIComponent(id)}/logo`, { method: "DELETE" }); const i = S.stations.findIndex((x) => x.id === id); if (i >= 0) S.stations[i] = ns; closeSheet(); toast("Logo automatique"); route(); } catch (e) { toast(e.message); }
+      return;
+    }
     if (act === "addurl") {
       const url = prompt("Adresse du flux (https://…, dab://canal/sid ou fm://89.5)"); if (!url) return;
       try { await api(`stations/${encodeURIComponent(id)}/sources`, { method: "POST", body: { url: url.trim() } }); loadSources(card, id); } catch (e) { toast(e.message); }
@@ -1080,6 +1121,12 @@ function stationSettings(id) {
     catch (e) { toast(e.message); }
   }, (card) => {
     loadSources(card, id);
+    const lf = card.querySelector("[data-logofile]");
+    if (lf) lf.onchange = async () => {
+      const f = lf.files[0]; if (!f) return;
+      try { const ns = await api(`stations/${encodeURIComponent(id)}/logo`, { method: "POST", body: f }); const i = S.stations.findIndex((x) => x.id === id); if (i >= 0) S.stations[i] = ns; closeSheet(); toast("Logo enregistré"); route(); }
+      catch (e) { toast(e.message); }
+    };
     card.onclick = async (e) => {  // remplacé à chaque ouverture (pas d'écouteurs empilés)
       let b;
       if ((b = e.target.closest("[data-dirpick]"))) {

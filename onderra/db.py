@@ -101,7 +101,9 @@ MIGRATIONS = [
     ("guide", "hosts", "TEXT"),            # présentateurs / producteurs
     ("stations", "sources", "TEXT"),
     ("recordings", "via", "TEXT"),
-    ("stations", "source_mode", "TEXT"),          # NULL = automatique (priorité des flux), « fixed » = source de la fiche
+    ("stations", "source_mode", "TEXT"),
+    ("stations", "logo_custom", "TEXT"),          # logo choisi à la main (data/images)
+    ("stations", "logo_file", "TEXT"),            # copie locale du logo trouvé (data/images)          # NULL = automatique (priorité des flux), « fixed » = source de la fiche
     ("podcasts", "auto_dl", "INTEGER DEFAULT 0"),   # garder les N derniers épisodes téléchargés
     ("episodes", "local_file", "TEXT"),            # épisode téléchargé (data/podcasts/…)
     ("episodes", "dl", "TEXT"),                    # queued | downloading | done | error: …        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service

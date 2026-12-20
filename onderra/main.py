@@ -18,7 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import linkdir, multisource, myradio, poddl, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
+from . import details, linkdir, multisource, myradio, poddl, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -116,7 +116,18 @@ class App:
             return None
         h = hashlib.sha1(r.content).hexdigest()[:10]
         self.slides[sid] = (h, r.content, ctype)
-        return f"api/stations/{sid}/slide?h={h}"
+        # gardée sur disque (5 dernières par radio) : l'image reste après un redémarrage
+        return artwork.save_image(self.data / "images", "slide-" + artwork.safe_id(sid), r.content, keep=5) \
+            or f"api/stations/{sid}/slide?h={h}"
+
+    def not_tracks(self, sid: str, now: float) -> list[str]:
+        """Textes qui ne sont pas des morceaux : nom de la radio, émission en cours (pas de pochette pour eux)."""
+        st = self.db.one("SELECT name FROM stations WHERE id=?", (sid,))
+        cur = self.db.one("SELECT title, subtitle, hosts FROM guide WHERE station_id=? AND start<=? AND end>? LIMIT 1", (sid, now, now))
+        out = [st["name"]] if st else []
+        if cur:
+            out += [cur["title"], cur["subtitle"], *artwork.host_names(cur["hosts"])]
+        return [x for x in out if x]
 
     def shutdown(self) -> None:
         self._stop.set()
@@ -148,6 +159,8 @@ class App:
                     artwork.fill_station_logos(self.db)
                     artwork.fill_guide_images(self.db)
                     artwork.fill_host_photos(self.db)
+                    artwork.clean_shared_images(self.db)
+                    artwork.cache_logos(self.db, self.data / "images")
                 if now - last_pod > 2 * 3600:
                     last_pod = now
                     for p in self.db.q("SELECT id FROM podcasts"):
@@ -179,7 +192,7 @@ class App:
                             cover = tr.get("image")
                             artist_img = None
                             if not cover:
-                                cover, artist_img = artwork.track_art(tr["title"])
+                                cover, artist_img = artwork.track_art(tr["title"], avoid=self.not_tracks(sid, now))
                             self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image,artist_image) "
                                       "VALUES(?,?,?,?,?)", (sid, now, tr["title"], cover, artist_img))
                 # DAB+ : texte défilant (DLS) du récepteur comme titre en cours
@@ -212,7 +225,9 @@ class App:
                         if title:
                             prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
                             if not prev or prev["title"] != title:
-                                self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", (sid, now, title))
+                                cover, artist_img = artwork.track_art(title, avoid=self.not_tracks(sid, now))
+                                self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image,artist_image) "
+                                          "VALUES(?,?,?,?,?)", (sid, now, title, cover, artist_img))
                 for sid, t in list(self.tuners.tuners.items()):
                     if sdr.is_sdr(t.url):
                         continue
@@ -223,7 +238,7 @@ class App:
                             prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? "
                                                "ORDER BY at DESC LIMIT 1", (sid,))
                             if not prev or prev["title"] != title:
-                                cover, artist_img = artwork.track_art(title)
+                                cover, artist_img = artwork.track_art(title, avoid=self.not_tracks(sid, now))
                                 self.db.x("INSERT OR REPLACE INTO nowplaying(station_id,at,title,image,artist_image) "
                                           "VALUES(?,?,?,?,?)", (sid, now, title, cover, artist_img))
                 self.db.x("DELETE FROM nowplaying WHERE at < ?", (now - 2 * 86400,))
@@ -304,6 +319,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def directory(q: str = "", country: str = "", tag: str = "", kind: str = ""):
         owned = multisource.all_urls(db)
         favs = {r["id"] for r in db.q("SELECT id FROM stations WHERE favorite=1")}
+        arts = {r["id"]: r["art"] for r in db.q("SELECT id, COALESCE(NULLIF(logo_custom,''), NULLIF(logo_file,''), NULLIF(logo,''), "
+                                                  "NULLIF(favicon,'')) art FROM stations") if r["art"]}
         out = []
         qn = multisource.compact(q) if q else ""
         if kind in ("", "dab", "fm"):
@@ -319,7 +336,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 seen.add(f["url"])
                 out.append({"id": sid, "name": f["name"], "url": f["url"], "kind": f["kind"], "favorite": f["added"] and sid in favs,
                             "provider": (f"DAB+ {f.get('ensemble') or ''} · canal {f['channel']}" if f["kind"] == "dab" else f"FM {f['freq']:.1f} MHz"),
-                            "favicon": "", "country": "FR", "codec": "", "bitrate": 0, "tags": ""})
+                            "favicon": arts.get(sid, ""), "country": "FR", "codec": "", "bitrate": 0, "tags": ""})
             for st in db.q("SELECT * FROM stations WHERE favorite=1"):
                 for src in multisource.sources_of(st):
                     if src["kind"] == "web" or src["url"] in seen or (kind and src["kind"] != kind):
@@ -328,7 +345,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                         continue
                     seen.add(src["url"])
                     out.append({"id": st["id"], "name": st["name"], "url": src["url"], "kind": src["kind"], "favorite": True,
-                                "provider": src["label"], "favicon": st.get("logo") or st.get("favicon") or "", "country": "FR",
+                                "provider": src["label"], "favicon": st.get("logo_custom") or st.get("logo_file") or st.get("logo") or st.get("favicon") or "", "country": "FR",
                                 "codec": "", "bitrate": 0, "tags": ""})
         if kind in ("", "web"):
             try:
@@ -339,6 +356,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 rows = []
             fav_rows = db.q("SELECT id, name FROM stations WHERE favorite=1")
             for r in rows:
+                if r["url"] in owned and arts.get(owned[r["url"]]):
+                    r["favicon"] = arts[owned[r["url"]]]  # même image que la fiche de la radio
                 r["kind"] = "web"
                 r["provider"] = provider_of(r["url"])
                 r["favorite"] = r["id"] in favs or r["url"] in owned
@@ -360,7 +379,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         now = time.time()
         st = dict(st)
         st["buffer"] = core.tuners.status(st["id"])
-        st["art"] = st.get("logo") or st.get("favicon") or None
+        st["art"] = st.get("logo_custom") or st.get("logo_file") or st.get("logo") or st.get("favicon") or None
         st["sources"] = multisource.sources_of(st)
         st["source_kind"] = multisource.kind_of(st.get("url"))
         cols = "title, subtitle, start, end, image, description, hosts, url"
@@ -571,7 +590,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 it["theme"] = theme_of(it["title"], it.get("subtitle"), sth)
             items.sort(key=lambda x: x["start"])
             out.append({"station": {**{k: st[k] for k in ("id", "name", "favicon", "guide_provider")},
-                                    "art": st.get("logo") or st.get("favicon"), "themes": sth},
+                                    "art": st.get("logo_custom") or st.get("logo_file") or st.get("logo") or st.get("favicon"), "themes": sth},
                         "items": items})
         return {"day": d.isoformat(), "days": days, "start": a, "end": b, "stations": out}
 
@@ -699,7 +718,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def guide_info(st: dict) -> dict:
         now = time.time()
         nxt = db.one("SELECT COUNT(*) n, MAX(end) last FROM guide WHERE station_id=? AND end>?", (st["id"], now))
-        return {"id": st["id"], "name": st["name"], "art": st.get("logo") or st.get("favicon"),
+        return {"id": st["id"], "name": st["name"], "art": st.get("logo_custom") or st.get("logo_file") or st.get("logo") or st.get("favicon"),
                 "homepage": st.get("homepage"), "provider": st.get("guide_provider"), "ref": st.get("guide_ref"),
                 "scraper": db.get(f"scraper:{st['id']}"), "status": db.get(f"guide_status:{st['id']}"),
                 "upcoming": nxt["n"], "until": nxt["last"],
@@ -770,6 +789,47 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         if not sl:
             raise HTTPException(404, "pas d'image DAB+ pour cette radio")
         return Response(sl[1], media_type=sl[2], headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/api/stations/{sid}/details")
+    def station_details(sid: str, at: float | None = None):
+        """Émission, présentateurs, invités et morceau du moment (grille, page de l'émission, Wikipédia)."""
+        st = station_or_404(sid)
+        at = at or time.time()
+        entry = db.one("SELECT title, subtitle, start, end, url, image, description, hosts FROM guide WHERE station_id=? "
+                       "AND start<=? AND end>? ORDER BY start DESC LIMIT 1", (sid, at, at))
+        shared = bool(entry and entry["url"] and (db.one("SELECT COUNT(DISTINCT title) n FROM guide WHERE station_id=? AND url=?",
+                                                          (sid, entry["url"]))["n"] > 1))
+        tr = db.one("SELECT at, title, image FROM nowplaying WHERE station_id=? AND at<=? ORDER BY at DESC LIMIT 1", (sid, at + 10))
+        if tr and at - tr["at"] > 900:
+            tr = None
+        return {"at": at, **details.collect(db, st, entry, tr, shared, core.not_tracks(sid, at))}
+
+    @app.get("/api/images/{name}")
+    def image_file(name: str):
+        if not artwork.IMG_NAME.match(name):
+            raise HTTPException(404, "image inconnue")
+        path = core.data / "images" / name
+        if not path.is_file():
+            raise HTTPException(404, "image inconnue")
+        return FileResponse(path, headers={"Cache-Control": "public, max-age=2592000, immutable",
+                                           "X-Content-Type-Options": "nosniff"})
+
+    @app.post("/api/stations/{sid}/logo")
+    async def station_logo_upload(sid: str, request: Request):
+        """Logo choisi à la main (fichier image envoyé tel quel, 3 Mo au plus)."""
+        station_or_404(sid)
+        data = await request.body()
+        url = artwork.save_image(core.data / "images", "own-" + artwork.safe_id(sid), data, keep=1)
+        if not url:
+            raise HTTPException(400, "image PNG, JPEG, GIF ou WebP de 3 Mo au plus")
+        db.x("UPDATE stations SET logo_custom=? WHERE id=?", (url, sid))
+        return enrich(station_or_404(sid))
+
+    @app.delete("/api/stations/{sid}/logo")
+    def station_logo_reset(sid: str):
+        station_or_404(sid)
+        db.x("UPDATE stations SET logo_custom=NULL WHERE id=?", (sid,))
+        return enrich(station_or_404(sid))
 
     @app.get("/api/dab/status")
     def dab_status():
@@ -1230,7 +1290,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     # ------------------------------------------------------------ enregistrements
     @app.get("/api/recordings")
     def recordings():
-        rows = db.q("SELECT r.*, s.name station_name, s.favicon, s.logo FROM recordings r "
+        rows = db.q("SELECT r.*, s.name station_name, s.favicon, COALESCE(NULLIF(s.logo_custom,''), NULLIF(s.logo_file,''), NULLIF(s.logo,'')) logo FROM recordings r "
                     "LEFT JOIN stations s ON s.id=r.station_id ORDER BY r.start DESC LIMIT 500")
         prog = {p["item"]: p for p in db.q("SELECT * FROM progress WHERE item LIKE 'rec:%'")}
         for r in rows:
@@ -1479,7 +1539,9 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         base = core.settings().get("base_url") or str(request.base_url).rstrip("/")
         lines = ["#EXTM3U"]
         for st in db.q("SELECT * FROM stations WHERE favorite=1 ORDER BY position, name"):
-            logo = st.get("logo") or st.get("favicon") or ""
+            logo = st.get("logo_custom") or st.get("logo_file") or st.get("logo") or st.get("favicon") or ""
+            if logo.startswith("api/"):
+                logo = f"{base}/{logo}"
             lines.append(f'#EXTINF:-1 tvg-logo="{logo}",{st["name"]}')
             lines.append(f"{base}/api/stations/{st['id']}/stream.ts")
         for r in myradio.load(db):
