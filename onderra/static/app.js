@@ -1346,9 +1346,11 @@ function guideEditor(g, data, done) {
 // ---- explorer
 const COUNTRIES = [["FR", "France"], ["BE", "Belgique"], ["CH", "Suisse"], ["CA", "Canada"], ["GB", "Royaume-Uni"], ["US", "États-Unis"], ["", "Monde"]];
 const TAGS = [["", "Populaires"], ["news", "Info"], ["talk", "Parlé"], ["jazz", "Jazz"], ["classical", "Classique"], ["rock", "Rock"], ["pop", "Pop"], ["electronic", "Électro"], ["chill", "Chill"], ["hip hop", "Rap"], ["sport", "Sport"], ["culture", "Culture"]];
-const EX = { q: "", country: "FR", tag: "", results: [] };
+const EX = { q: "", country: "FR", tag: "", kind: "", provider: "", results: [] };
+const KINDS = [["", "Toutes réceptions"], ["web", "Internet"], ["dab", "DAB+"], ["fm", "FM"]];
 views.explore = async (v) => {
   v.innerHTML = `<div class="search"><input type="search" placeholder="Nom d'une radio…" value="${esc(EX.q)}" enterkeyhint="search"></div>
+    <div class="chips">${KINDS.map(([k, n]) => `<button class="chip ${EX.kind === k ? "on" : ""}" data-exkind="${k}">${n}</button>`).join("")}</div>
     <div class="chips">${COUNTRIES.map(([c, n]) => `<button class="chip ${EX.country === c ? "on" : ""}" data-country="${c}">${n}</button>`).join("")}</div>
     <div class="chips">${TAGS.map(([t, n]) => `<button class="chip ${EX.tag === t ? "on" : ""}" data-tag="${t}">${n}</button>`).join("")}</div>
     <div id="ex-results"><div class="spinner"></div></div>
@@ -1363,13 +1365,30 @@ async function searchDir() {
   const box = $("#ex-results"); if (!box) return;
   box.innerHTML = '<div class="spinner"></div>';
   try {
-    EX.results = await api(`directory?q=${encodeURIComponent(EX.q)}&country=${EX.country}&tag=${encodeURIComponent(EX.tag)}`);
+    EX.results = await api(`directory?q=${encodeURIComponent(EX.q)}&country=${EX.country}&tag=${encodeURIComponent(EX.tag)}&kind=${EX.kind}`);
   } catch (e) { box.innerHTML = `<div class="empty"><b>Annuaire injoignable</b>${esc(e.message)}</div>`; return; }
-  if (!EX.results.length) { box.innerHTML = '<div class="empty">Aucune radio trouvée.</div>'; return; }
-  box.innerHTML = `<div class="list">${EX.results.map((r, i) => `<div class="item">${logo(r, "thumb")}
-    <div class="txt"><b>${esc(r.name)}</b><small>${esc([r.country, r.codec && r.codec + (r.bitrate ? " " + r.bitrate + " k" : ""), (r.tags || "").split(",").slice(0, 3).join(", ")].filter(Boolean).join(" · "))}</small>${r.twin ? `<small style="color:var(--accent)">Déjà dans vos radios (« ${esc(r.twin.name)} ») : l'étoile ajoute ce flux comme autre source</small>` : ""}</div>
+  if (!EX.results.length) { box.innerHTML = `<div class="empty">Aucune radio trouvée.${EX.kind === "dab" || EX.kind === "fm" ? " Pour la clé radio, lancez d'abord une recherche dans Administration › Clé radio." : ""}</div>`; return; }
+  renderDir(box);
+}
+function renderDir(box) {
+  const provs = [...new Set(EX.results.filter((r) => r.kind === "web").map((r) => r.provider))].sort((a, b) => a.localeCompare(b, "fr"));
+  if (EX.provider && !provs.includes(EX.provider)) EX.provider = "";
+  const KB = { web: "Internet", dab: "DAB+", fm: "FM" };
+  let rows = EX.results.map((r, i) => [r, i]).filter(([r]) => !EX.provider || (r.kind === "web" && r.provider === EX.provider));
+  if (!EX.kind) {  // une ligne par radio, avec un badge par mode de réception
+    const key = (n) => (n || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\b(radio|fm|dab|lyon|hd|hq)\b/g, "").replace(/[^a-z0-9]/g, "");
+    const groups = new Map();
+    rows.forEach(([r, i]) => { const k = key(r.name) || r.url; const g = groups.get(k); if (g) { g.kinds.add(r.kind); if (r.favorite && !g.r.favorite) { g.r = r; g.i = i; } } else groups.set(k, { r, i, kinds: new Set([r.kind]) }); });
+    rows = [...groups.values()].map((g) => [{ ...g.r, kinds: [...g.kinds] }, g.i]);
+  }
+  box.innerHTML = `${provs.length > 1 ? `<div class="row" style="gap:8px;align-items:center;margin-bottom:10px"><span class="muted" style="font-size:13px">Source internet</span>
+      <select data-exprov style="flex:1"><option value="">Toutes (${provs.length})</option>${provs.map((p) => `<option ${EX.provider === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></div>` : ""}
+    <div class="list">${rows.map(([r, i]) => `<div class="item">${logo(r, "thumb")}
+    <div class="txt"><b>${esc(r.name)}</b><small>${(r.kinds || [r.kind]).map((k) => `<span class="sbadge ${k === "web" ? "" : "air"}">${KB[k] || "Internet"}</span>`).join("")}${esc([r.provider, r.codec && r.codec + (r.bitrate ? " " + r.bitrate + " k" : ""), r.kind === "web" ? (r.tags || "").split(",").slice(0, 2).join(", ") : ""].filter(Boolean).join(" · "))}</small>${r.twin ? `<small style="color:var(--accent)">Déjà dans vos radios (« ${esc(r.twin.name)} ») : l'étoile ajoute ce flux comme autre source</small>` : ""}</div>
     <div class="acts"><button data-explay="${i}" aria-label="Écouter">${ICON.play}</button>
     <button data-exfav="${i}" class="${r.favorite ? "on" : ""}" aria-label="Favori">${r.favorite ? ICON.starFill : ICON.star}</button></div></div>`).join("")}</div>`;
+  const sel = box.querySelector("[data-exprov]");
+  if (sel) sel.onchange = () => { EX.provider = sel.value; renderDir(box); };
 }
 async function ensureStation(r, favorite) {
   const st = await api("stations", { method: "POST", body: { ...r, favorite } });
@@ -1759,6 +1778,7 @@ function bind() {
     if ((b = t.closest("[data-prog]"))) { progSheet(JSON.parse(b.dataset.prog)); return; }
     if ((b = t.closest("[data-newshow]"))) { showForm({ station_id: b.dataset.newshow || (S.stations[0] && S.stations[0].id), days: "01234", start: "08:00", duration: 60, favorite: 1, keep: 10 }); return; }
     if ((b = t.closest("[data-stsettings]"))) { stationSettings(b.dataset.stsettings); return; }
+    if ((b = t.closest("[data-exkind]"))) { EX.kind = b.dataset.exkind; EX.provider = ""; $$("[data-exkind]").forEach((x) => x.classList.toggle("on", x === b)); searchDir(); return; }
     if ((b = t.closest("[data-country]"))) { EX.country = b.dataset.country; $$("[data-country]").forEach((x) => x.classList.toggle("on", x === b)); searchDir(); return; }
     if ((b = t.closest("[data-tag]"))) { EX.tag = b.dataset.tag; $$("[data-tag]").forEach((x) => x.classList.toggle("on", x === b)); searchDir(); return; }
     if ((b = t.closest("[data-addcustom]"))) { customStationForm(); return; }

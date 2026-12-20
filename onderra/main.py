@@ -283,22 +283,69 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 "free": du.free, "total": du.total}
 
     # ------------------------------------------------------------ annuaire
+    def provider_of(url: str) -> str:
+        """Fournisseur d'un flux internet, lisible (« Radio France », « Infomaniak »…)."""
+        import re as _re
+        host = _re.sub(r"^https?://", "", url or "").split("/")[0].split(":")[0].lower()
+        known = {"radiofrance": "Radio France", "streamtheworld": "StreamTheWorld", "infomaniak": "Infomaniak",
+                 "creacast": "Creacast", "rtl.fr": "RTL", "lagardere": "Lagardère", "europe1": "Europe 1",
+                 "nrjaudio": "NRJ", "ice.rfm": "RFM", "radioking": "RadioKing", "zeno": "Zeno.fm", "radio.co": "Radio.co",
+                 "bfmtv": "BFM", "rmc": "RMC", "streamakaci": "Streamakaci", "ouifm": "OÜI FM", "skyrock": "Skyrock",
+                 "listenradio": "Listen Radio", "shoutcast": "SHOUTcast", "icecast": "Icecast"}
+        for k, v in known.items():
+            if k in host:
+                return v
+        parts = [p for p in host.split(".") if p not in ("www", "stream", "streaming", "live", "ice", "icecast", "radio")]
+        return (parts[-2] if len(parts) >= 2 else (parts[0] if parts else host)).capitalize() or "?"
+
     @app.get("/api/directory")
-    def directory(q: str = "", country: str = "", tag: str = ""):
-        try:
-            rows = sources.directory_search(q, country, tag)
-        except Exception as e:
-            raise HTTPException(502, str(e))
-        mine = {r["id"] for r in db.q("SELECT id FROM stations WHERE favorite=1")}
-        favs = db.q("SELECT id, name FROM stations WHERE favorite=1")
+    def directory(q: str = "", country: str = "", tag: str = "", kind: str = ""):
         owned = multisource.all_urls(db)
-        for r in rows:
-            r["favorite"] = r["id"] in mine or r["url"] in owned
-            if not r["favorite"]:
-                twin = next((f for f in favs if multisource.same_radio(f["name"], r["name"])), None)
-                if twin:  # même radio déjà dans vos radios : le flux s'y ajoutera comme autre source
-                    r["twin"] = {"id": twin["id"], "name": twin["name"]}
-        return rows
+        favs = {r["id"] for r in db.q("SELECT id FROM stations WHERE favorite=1")}
+        out = []
+        qn = multisource.compact(q) if q else ""
+        if kind in ("", "dab", "fm"):
+            # radios captées par la clé (dernière recherche) et sources antenne de vos radios
+            seen = set()
+            for f in radio_found():
+                if kind and f["kind"] != kind:
+                    continue
+                if qn and qn not in multisource.compact(f["name"]):
+                    continue
+                sid = owned.get(f["url"]) or (f"dab-{f['channel']}-{f['sid'].replace('0x', '')}" if f["kind"] == "dab"
+                                               else f"fm-{f['sid'].replace('.', '-')}")
+                seen.add(f["url"])
+                out.append({"id": sid, "name": f["name"], "url": f["url"], "kind": f["kind"], "favorite": f["added"] and sid in favs,
+                            "provider": (f"DAB+ {f.get('ensemble') or ''} · canal {f['channel']}" if f["kind"] == "dab" else f"FM {f['freq']:.1f} MHz"),
+                            "favicon": "", "country": "FR", "codec": "", "bitrate": 0, "tags": ""})
+            for st in db.q("SELECT * FROM stations WHERE favorite=1"):
+                for src in multisource.sources_of(st):
+                    if src["kind"] == "web" or src["url"] in seen or (kind and src["kind"] != kind):
+                        continue
+                    if qn and qn not in multisource.compact(st["name"]):
+                        continue
+                    seen.add(src["url"])
+                    out.append({"id": st["id"], "name": st["name"], "url": src["url"], "kind": src["kind"], "favorite": True,
+                                "provider": src["label"], "favicon": st.get("logo") or st.get("favicon") or "", "country": "FR",
+                                "codec": "", "bitrate": 0, "tags": ""})
+        if kind in ("", "web"):
+            try:
+                rows = sources.directory_search(q, country, tag)
+            except Exception as e:
+                if not out:
+                    raise HTTPException(502, str(e))
+                rows = []
+            fav_rows = db.q("SELECT id, name FROM stations WHERE favorite=1")
+            for r in rows:
+                r["kind"] = "web"
+                r["provider"] = provider_of(r["url"])
+                r["favorite"] = r["id"] in favs or r["url"] in owned
+                if not r["favorite"]:
+                    twin = next((f for f in fav_rows if multisource.same_radio(f["name"], r["name"])), None)
+                    if twin:  # même radio déjà dans vos radios : le flux s'y ajoutera comme autre source
+                        r["twin"] = {"id": twin["id"], "name": twin["name"]}
+                out.append(r)
+        return out
 
     # ------------------------------------------------------------ stations
     @app.get("/api/stations")

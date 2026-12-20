@@ -628,3 +628,11 @@ def test_rds_name(monkeypatch, tmp_path):
     assert "name" not in sdr.rds("fm-x")
     (tmp_path / "fm-x.jsonl").write_text('{"ps":"NRJ     "}\n' * 4 + '{"ps":"HITS"}\n')
     assert sdr.rds("fm-x")["name"] == "NRJ"
+
+
+def test_directory_kinds(client):
+    client.post("/api/stations", json={"id": "n", "name": "Nova", "url": "dab://6A/0xf2"})
+    r = client.get("/api/directory", params={"kind": "dab"}).json()
+    assert r and r[0]["kind"] == "dab" and r[0]["favorite"]
+    assert client.get("/api/directory", params={"kind": "fm"}).json() == []
+    assert client.get("/api/directory", params={"kind": "dab", "q": "zzz"}).json() == []

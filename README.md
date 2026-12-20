@@ -4,7 +4,7 @@ La radio sans pub, avec retour en arrière, enregistrements et podcasts. Onderra
 
 ## Ce que fait Onderra
 
-- **Toutes les radios** : annuaire libre [radio-browser](https://www.radio-browser.info) (plus de 50 000 stations) et flux ajoutés à la main.
+- **Toutes les radios** : annuaire libre [radio-browser](https://www.radio-browser.info) (plus de 50 000 stations) et flux ajoutés à la main. **Explorer** filtre par réception (Toutes, Internet, DAB+, FM : radios captées par la clé et sources antenne de vos radios) et, en Internet, par fournisseur du flux (Radio France, Infomaniak, StreamTheWorld…) ; en « Toutes », une ligne par radio avec un badge par mode de réception.
 - **Retour en arrière dans le direct** : le serveur reçoit la station et la découpe en segments AAC de 6 s (HLS). On peut revenir en arrière, reprendre une émission depuis son début et revenir au direct. Les favoris peuvent avoir un tampon permanent (3 h par défaut).
 - **Préchargement** : pour vos émissions préférées, le tampon démarre quelques minutes avant. L'émission est donc prête quand vous ouvrez l'app.
 - **Enregistrements** : programmés, chaque semaine, ou extraits du tampon (« garder les 30 dernières minutes »). Ils sont exportés en AAC .m4a, environ 29 Mo par heure à 64 kbit/s.
