@@ -172,8 +172,12 @@ def rds(station_id: str) -> dict:
 fm_scan_state: dict = {"running": False, "step": "", "done": 0, "total": 0, "found": [], "error": ""}
 
 
-def find_peaks(rows: list[tuple[float, float]], min_db: float = 8.0, spacing: float = 0.2) -> list[float]:
-    """Fréquences (MHz, au 0,1 près) nettement au-dessus du bruit de fond."""
+FM_MAX = 60  # stations FM lues au plus (les plus fortes ; ~9 s de RDS chacune)
+
+
+def find_peaks(rows: list[tuple[float, float]], min_db: float = 8.0, spacing: float = 0.2,
+               limit: int | None = None) -> list[float]:
+    """Fréquences (MHz, au 0,1 près) nettement au-dessus du bruit de fond ; les « limit » plus fortes."""
     if not rows:
         return []
     levels = sorted(db for _, db in rows)
@@ -184,6 +188,8 @@ def find_peaks(rows: list[tuple[float, float]], min_db: float = 8.0, spacing: fl
         f = round(f * 10) / 10
         if all(abs(f - p) >= spacing - 1e-6 for p in peaks):
             peaks.append(f)
+            if limit and len(peaks) >= limit:
+                break
     return sorted(peaks)
 
 
@@ -221,7 +227,7 @@ def fm_scan(stop_tuners) -> list[dict]:
         except (OSError, subprocess.TimeoutExpired) as e:
             st["error"] = f"rtl_power : {e}"
             return []
-        peaks = find_peaks(parse_rtl_power(out))[:40]
+        peaks = find_peaks(parse_rtl_power(out), limit=FM_MAX)
         st.update(step="Lecture des noms RDS", total=len(peaks))
         for f in peaks:
             name = ""
