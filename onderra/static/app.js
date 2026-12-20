@@ -1720,7 +1720,7 @@ views.library = async (v) => {
         <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start)}${r.size ? " · " + bytes(r.size) : ""}${r.via ? " · " + viaBadges(r.via) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
         ${pct && !(pr && pr.done) ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</button>
         <div class="acts">${r.status === "done" ? `<a href="api/recordings/${r.id}/audio" download aria-label="Télécharger" style="width:36px;height:36px;display:grid;place-items:center;color:var(--muted)">${ICON.dl}</a>` : ""}
-        <button data-recdel="${r.id}" aria-label="Supprimer">${ICON.trash}</button></div></div>`;
+        ${r.status === "failed" ? `<button class="btn ghost small" data-recretry="${r.id}">Réessayer</button>` : ""}<button data-recdel="${r.id}" aria-label="Supprimer">${ICON.trash}</button></div></div>`;
     }).join("")}</div>` : `<div class="empty"><b>Rien d'enregistré pour l'instant</b>Dans les grilles, touchez une émission pour l'enregistrer, ou dans le lecteur, gardez les 30 dernières minutes.</div>`;
   } else if (libTab === "upcoming") {
     body = upcoming.length ? `<div class="list">${upcoming.map((r) => `<div class="item"><div class="thumb">${r.status === "recording" ? '<span style="color:var(--live)">●</span>' : ICON.rec}</div>
@@ -1992,6 +1992,11 @@ function bind() {
     if ((b = t.closest("[data-podradio]"))) { try { await addToMyRadio({ type: "podcast", podcast_id: +b.dataset.podradio }, "Le dernier épisode"); } catch (err) { toast(err.message); } return; }
     if ((b = t.closest("[data-episode]"))) { const it = JSON.parse(b.dataset.episode); P.playFile({ kind: "episode", ...it }); openPlayer(); return; }
     if ((b = t.closest("[data-recplay]"))) { const it = JSON.parse(b.dataset.recplay); P.playFile({ kind: "rec", ...it }); openPlayer(); return; }
+    if ((b = t.closest("[data-recretry]"))) {
+      b.disabled = true; b.textContent = "…";
+      try { const r = await api(`recordings/${b.dataset.recretry}/retry`, { method: "POST" }); toast(r.status === "done" ? "Enregistrement récupéré" + (r.error ? ` (${r.error})` : "") : `Toujours impossible : ${r.error || "échec"}`); } catch (err) { toast(err.message); }
+      route(); return;
+    }
     if ((b = t.closest("[data-recdel]"))) { if (confirmDelete(b)) { await api("recordings/" + b.dataset.recdel, { method: "DELETE" }); route(); } return; }
     if ((b = t.closest("[data-libtab]"))) { libTab = b.dataset.libtab; route(); return; }
     if ((b = t.closest("[data-showtoggle]"))) { const on = !b.classList.contains("on"); await api("shows/" + b.dataset.showtoggle, { method: "PATCH", body: { [b.dataset.field]: on ? 1 : 0 } }); route(); return; }

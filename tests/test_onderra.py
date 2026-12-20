@@ -835,3 +835,50 @@ def test_now_details(client, monkeypatch):
     assert [h["name"] for h in d["hosts"]] == ["Yves Calvi"] and [g["name"] for g in d["guests"]] == ["Jean Dupont"]
     assert d["track"] is None  # « RTL - RTL Matin » n'est pas un morceau
     core.tuners.shutdown()
+
+
+def test_recording_survives_lost_buffer(client, station):
+    core = client.core
+    client.post("/api/stations", json={"id": "custom-r", "name": "R", "url": station})
+    client.post("/api/stations/custom-r/tune")
+    wait_segments(core, "custom-r", 4)
+    segs = core.tuners.segments("custom-r")
+    rid = core.db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES('custom-r','Grosses Têtes',?,?,'recording',?)",
+                    (segs[0]["start"], segs[-1]["start"] + segs[-1]["duration"], time.time()))
+    r = core.db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+    assert core.recorder.sync_parts(r) == len(segs)  # copiés dans /data au fil de l'eau
+    # redémarrage : le tampon en mémoire est vidé (deux segments disparus)
+    for sg in segs[:2]:
+        (core.tuners.root / sg["file"]).unlink()
+    out = core.recorder.export(rid)
+    assert out["status"] == "done", out
+    assert not core.recorder.parts_dir(rid).exists()
+    # un enregistrement sans aucun morceau gardé : message clair, et « Réessayer » possible
+    rid2 = core.db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES('custom-r','Vide',1,2,'failed',?)", (time.time(),))
+    got = client.post(f"/api/recordings/{rid2}/retry").json()
+    assert got["status"] == "failed" and "redémarré" in got["error"]
+    core.tuners.shutdown()
+
+
+def test_recording_tries_next_source(client):
+    core = client.core
+    tm = core.tuners
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/a.mp3"})
+    client.post("/api/stations/rtl/sources", json={"url": "http://127.0.0.1:1/b.mp3"})
+    client.post("/api/stations/rtl/sources", json={"url": "fm://104.3"})
+    st = {s["id"]: s for s in core.db.q("SELECT * FROM stations")}
+    now = time.time()
+    tm.want("rtl", "rec1", now + 600)
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"].endswith("a.mp3")
+    T = lambda url: type("T", (), {"url": url, "fails": 3, "last_error": "404"})()
+    tm.tuners["rtl"] = T("http://127.0.0.1:1/a.mp3")
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"].endswith("b.mp3")  # autre flux internet d'abord
+    tm.tuners["rtl"] = T("http://127.0.0.1:1/b.mp3")
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"] == "fm://104.3"  # puis l'antenne
+    tm.tuners.clear()
+    # après un redémarrage, un enregistrement « en cours » est repris (la radio est de nouveau voulue)
+    core.db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES('rtl','GT',?,?,'recording',?)", (now - 600, now + 600, now))
+    tm.wants.clear()
+    core.recorder.tick(now)
+    assert any(k.startswith("rec") for k in tm.wants.get("rtl", {}))
+    tm.shutdown()

@@ -86,6 +86,11 @@ class App:
 
     # tâches de fond : grilles, podcasts, titres en cours
     def start(self) -> None:
+        gone = [g for g in self.db.q("SELECT station_id, seq, file FROM segments") if not (self.tuners.root / g["file"]).exists()]
+        for g in gone:
+            self.db.x("DELETE FROM segments WHERE station_id=? AND seq=?", (g["station_id"], g["seq"]))
+        if gone:
+            log.info("%d segments du tampon disparus au redémarrage (retirés de l'index)", len(gone))
         # radios ajoutées avant qu'un lecteur de grille existe pour elles
         for st in self.db.q("SELECT id, name FROM stations WHERE guide_provider IS NULL"):
             ref = webgrids.guess(st["name"])
@@ -504,6 +509,16 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                        + ". Cette radio n'a pas de flux internet de secours.")
                 raise HTTPException(409, {"message": msg, "busy": holder})
         return stt
+
+    @app.post("/api/recordings/{rid}/retry")
+    def retry_recording(rid: int):
+        """Refait le fichier d'un enregistrement en échec avec ce qui a été gardé (morceaux dans /data, tampon)."""
+        r = db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+        if not r:
+            raise HTTPException(404)
+        if r["status"] != "failed":
+            raise HTTPException(409, "cet enregistrement n'est pas en échec")
+        return core.recorder.export(rid)
 
     @app.post("/api/recordings/{rid}/stop")
     def stop_recording(rid: int):

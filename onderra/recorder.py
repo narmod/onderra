@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -82,6 +84,8 @@ class Recorder:
                 self.db.x("UPDATE recordings SET status='recording' WHERE id=?", (r["id"],))
             if r["start"] <= now < r["end"]:
                 self.note_via(r)
+            if r["start"] - 60 <= now:
+                self.sync_parts(r)
         # 3) exporter les enregistrements terminés
         for r in self.db.q("SELECT * FROM recordings WHERE status IN ('scheduled','recording') "
                            "AND end + ? < ?", (SEGMENT_GRACE, now)):
@@ -108,20 +112,50 @@ class Recorder:
         if not kinds <= have:
             self.db.x("UPDATE recordings SET via=? WHERE id=?", (",".join(sorted(have | kinds)), r["id"]))
 
+    def parts_dir(self, rec_id: int) -> Path:
+        return self.dir / "parts" / f"rec{rec_id}"
+
+    def sync_parts(self, r: dict) -> int:
+        """Copie au fil de l'eau les segments de l'enregistrement dans /data : un redémarrage d'Onderra
+        (tampon en mémoire vidé) ne fait plus perdre ce qui a déjà été reçu."""
+        d = self.parts_dir(r["id"])
+        n = 0
+        for sg in self.tuners.segments(r["station_id"], r["start"], r["end"]):
+            dst = d / f"{sg['start']:.3f}_{sg['duration']:.3f}.ts"
+            if dst.exists():
+                continue
+            src = self.tuners.root / sg["file"]
+            try:
+                if src.stat().st_size > 0:
+                    d.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
+                    n += 1
+            except FileNotFoundError:
+                continue
+        return n
+
+    def parts(self, rec_id: int) -> list[dict]:
+        out = []
+        for f in self.parts_dir(rec_id).glob("*.ts") if self.parts_dir(rec_id).exists() else []:
+            m = re.match(r"^(\d+\.\d+)_(\d+\.\d+)\.ts$", f.name)
+            if m and f.stat().st_size > 0:
+                out.append({"path": f, "start": float(m.group(1)), "duration": float(m.group(2))})
+        return sorted(out, key=lambda x: x["start"])
+
     def export(self, rec_id: int) -> dict:
         with self.busy:
             r = self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
             if not r:
                 raise KeyError(rec_id)
             self.db.x("UPDATE recordings SET status='exporting' WHERE id=?", (rec_id,))
-            segs = self.tuners.segments(r["station_id"], r["start"], r["end"])
+            self.sync_parts(r)
+            segs = [sg for sg in self.parts(rec_id) if sg["start"] + sg["duration"] > r["start"] and sg["start"] < r["end"]]
             if not segs:
                 self.db.x("UPDATE recordings SET status='failed', error=? WHERE id=?",
-                          ("aucun son reçu pendant ce créneau", rec_id))
+                          ("aucun son gardé pour ce créneau (flux coupé ou Onderra redémarré)", rec_id))
                 return self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
-            root = self.tuners.root
             lst = self.dir / f"rec{rec_id}.txt"
-            lst.write_text("".join(f"file '{(root / s['file']).as_posix()}'\n" for s in segs))
+            lst.write_text("".join(f"file '{sg['path'].as_posix()}'\n" for sg in segs))
             offset = max(0.0, r["start"] - segs[0]["start"])
             duration = min(r["end"], segs[-1]["start"] + segs[-1]["duration"]) - max(r["start"], segs[0]["start"])
             name = f"{time.strftime('%Y%m%d-%H%M', time.localtime(r['start']))}-{rec_id}.m4a"
@@ -137,8 +171,9 @@ class Recorder:
             lst.unlink(missing_ok=True)
             if p.returncode != 0 or not out.exists():
                 self.db.x("UPDATE recordings SET status='failed', error=? WHERE id=?",
-                          ((p.stderr or "ffmpeg")[-300:], rec_id))
+                          ((p.stderr or "ffmpeg")[-300:], rec_id))  # morceaux gardés : « Réessayer »
             else:
+                shutil.rmtree(self.parts_dir(rec_id), ignore_errors=True)
                 gaps = coverage_gap(segs, r["start"], r["end"])
                 self.db.x("UPDATE recordings SET status='done', file=?, size=?, error=? WHERE id=?",
                           (name, out.stat().st_size,
@@ -146,6 +181,7 @@ class Recorder:
             return self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
 
     def delete(self, rec_id: int) -> None:
+        shutil.rmtree(self.parts_dir(rec_id), ignore_errors=True)
         r = self.db.one("SELECT file FROM recordings WHERE id=?", (rec_id,))
         if r and r["file"]:
             (self.dir / r["file"]).unlink(missing_ok=True)

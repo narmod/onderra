@@ -182,6 +182,7 @@ class TunerManager:
         self.thread: threading.Thread | None = None
         self.last_cleanup = 0.0
         self.fallback: dict[str, tuple[str, float]] = {}   # radio → (source de secours, jusqu'à)
+        self.bad: dict[str, dict[str, float]] = {}   # radio → {source en panne: jusqu'à}
         self.notes: dict[str, str] = {}
         self.busy: dict[str, str] = {}                     # radios en attente de la clé (et pourquoi)                    # pourquoi une autre source que celle choisie
         self.root.mkdir(parents=True, exist_ok=True)
@@ -298,7 +299,7 @@ class TunerManager:
         - écoute : la source fixée dans la fiche, sinon la première selon la priorité « écoute » ;
         - sport en direct écouté : priorité « sport » (antenne d'abord par défaut, moins de retard) ;
         - enregistrement : priorité « enregistrement » (internet d'abord par défaut : la clé reste libre) ;
-        - si le flux tombe (3 échecs de suite), bascule 10 min sur la source suivante d'un autre type.
+        - si le flux tombe (3 échecs de suite), il est mis de côté 10 min et la source suivante prend le relais.
         """
         from .multisource import kind_of, sources_of
         urls = {}
@@ -316,23 +317,31 @@ class TunerManager:
                 order = [kind_of(st["url"])] + [k for k in self.priority("listen") if k != kind_of(st["url"])]
             else:
                 order = self.priority("listen")
-            u = self.pick(srcs, order, st["url"]) or st["url"]
+            bad = {x: t for x, t in self.bad.get(sid, {}).items() if t > now}
+            self.bad[sid] = bad
+            ok = [x for x in srcs if x["url"] not in bad] or srcs
+            u = self.pick(ok, order, st["url"]) or st["url"]
             fb = self.fallback.get(sid)
-            if fb and fb[1] > now and any(x["url"] == fb[0] for x in srcs):
+            if fb and fb[1] > now and any(x["url"] == fb[0] for x in srcs) and fb[0] not in bad:
                 u = fb[0]
-            else:
-                if fb:
-                    self.fallback.pop(sid, None)
-                    self.notes.pop(sid, None)
-                t = self.tuners.get(sid)
-                if t and t.url == u and t.fails >= self.FAILS_BEFORE_FALLBACK:
-                    alt = self.pick([x for x in srcs if x["kind"] != kind_of(u)], order)
-                    if alt:
-                        log.warning("tuner %s : %s en panne, bascule sur %s", sid, u, alt)
-                        self.notes[sid] = "flux en panne (" + (t.last_error or "?")[:80] + "), bascule " + \
-                            ("sur internet" if kind_of(alt) == "web" else "sur l'antenne")
-                        u = alt
-                        self.fallback[sid] = (u, now + self.FALLBACK_SECONDS)
+            elif fb:
+                self.fallback.pop(sid, None)
+                self.notes.pop(sid, None)
+            t = self.tuners.get(sid)
+            if t and t.url == u and t.fails >= self.FAILS_BEFORE_FALLBACK:
+                # garde-fou : la source en panne est mise de côté 10 min et on essaie la suivante
+                # (autre flux internet, DAB+ ou FM), puis encore la suivante si elle tombe aussi
+                bad[u] = now + self.FALLBACK_SECONDS
+                alt = self.pick([x for x in srcs if x["url"] not in bad], order)
+                if alt:
+                    log.warning("tuner %s : %s en panne, bascule sur %s", sid, u, alt)
+                    self.notes[sid] = "flux en panne (" + (t.last_error or "?")[:80] + "), bascule " + \
+                        ("sur un autre flux internet" if kind_of(alt) == "web" == kind_of(u) else
+                         "sur internet" if kind_of(alt) == "web" else "sur l'antenne")
+                    u = alt
+                    self.fallback[sid] = (u, now + self.FALLBACK_SECONDS)
+                else:
+                    self.bad[sid] = {}  # plus rien d'autre : on réessaie la même source (le récepteur se relance)
             urls[sid] = u
         return urls
 
