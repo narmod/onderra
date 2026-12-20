@@ -201,6 +201,11 @@ class App:
                     if sdr.is_fm(t.url) and t.running() and now - last_icy.get(sid, 0) > 20:
                         last_icy[sid] = now
                         info = sdr.rds(sid)
+                        if info.get("name"):  # station ajoutée sans nom : on prend celui du RDS
+                            st = self.db.one("SELECT name FROM stations WHERE id=?", (sid,))
+                            if st and sdr.unnamed(st["name"]):
+                                self.db.x("UPDATE stations SET name=? WHERE id=?", (info["name"].title() if info["name"].isupper() and len(info["name"]) > 4 else info["name"], sid))
+                                log.info("station %s renommée « %s » (RDS)", sid, info["name"])
                         title = info.get("rt")
                         if title:
                             prev = self.db.one("SELECT title FROM nowplaying WHERE station_id=? ORDER BY at DESC LIMIT 1", (sid,))
@@ -766,6 +771,11 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         out += [{**f, "kind": "fm", "added": f["url"] in mine, "channel": "FM", "sid": f"{f['freq']:.1f}",
                  "name": f["name"] or f"FM {f['freq']:.1f}", "ensemble": f"{f['freq']:.1f} MHz"} for f in sdr.fm_scan_state["found"]]
         for f in out:
+            if f["added"] and f["kind"] == "fm" and f.get("name") and not sdr.unnamed(f["name"]):
+                st = db.one("SELECT id, name FROM stations WHERE id=?", (mine[f["url"]],))
+                if st and sdr.unnamed(st["name"]):  # ajoutée sans nom, la nouvelle recherche l'a lu
+                    db.x("UPDATE stations SET name=? WHERE id=?", (f["name"], st["id"]))
+                    log.info("station %s renommée « %s » (RDS, recherche FM)", st["id"], f["name"])
             if not f["added"]:
                 twin = multisource.find_twin(db, f["name"], favorites_only=True)
                 if twin:

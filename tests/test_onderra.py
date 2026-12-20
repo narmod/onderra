@@ -618,3 +618,13 @@ def test_podcast_download(client, tmp_path):
     client.delete(f"/api/podcasts/{pid}/download", params={"guid": "g0"})
     assert db.one("SELECT dl FROM episodes WHERE guid='g0'")["dl"] is None
     srv.shutdown()
+
+
+def test_rds_name(monkeypatch, tmp_path):
+    from onderra import sdr
+    assert sdr.unnamed("FM 97.3") and sdr.unnamed("97,3 MHz") and not sdr.unnamed("Chérie FM")
+    monkeypatch.setattr(sdr, "RDS_DIR", tmp_path)
+    (tmp_path / "fm-x.jsonl").write_text('{"ps":"NRJ     "}\n' * 2 + '{"ps":"HITS"}\n')
+    assert "name" not in sdr.rds("fm-x")
+    (tmp_path / "fm-x.jsonl").write_text('{"ps":"NRJ     "}\n' * 4 + '{"ps":"HITS"}\n')
+    assert sdr.rds("fm-x")["name"] == "NRJ"

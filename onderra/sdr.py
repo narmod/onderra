@@ -165,6 +165,7 @@ def rds(station_id: str) -> dict:
             lines = fh.read().decode("utf-8", "replace").splitlines()
     except OSError:
         return out
+    names: dict[str, int] = {}
     for ln in lines:
         try:
             o = json.loads(ln)
@@ -172,10 +173,23 @@ def rds(station_id: str) -> dict:
             continue
         if o.get("ps"):
             out["ps"] = o["ps"].strip()
+            names[out["ps"]] = names.get(out["ps"], 0) + 1
         rt = o.get("radiotext") or o.get("partial_radiotext")
         if o.get("radiotext"):
             out["rt"] = rt.strip()
+    if names:  # nom stable : le plus fréquent, vu au moins 3 fois (certaines radios font défiler du texte dans le PS)
+        best = max(names, key=names.get)
+        if names[best] >= 3:
+            out["name"] = best
     return out
+
+
+UNNAMED = re.compile(r"(?i)^\s*(fm\s*)?\d{2,3}([.,]\d{1,2})?\s*(mhz)?\s*$")
+
+
+def unnamed(name: str) -> bool:
+    """« FM 97.3 », « 97,3 MHz » : station ajoutée sans nom RDS."""
+    return bool(UNNAMED.match(name or ""))
 
 
 # --- recherche FM ---------------------------------------------------------

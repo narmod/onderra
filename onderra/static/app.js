@@ -1233,7 +1233,13 @@ async function dabPanel(v) {
   const list = found.length ? `${todo.length > 1 ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn small" data-radioall>Tout ajouter (${todo.length})</button></div>` : ""}
       <div class="adm-list">${found.map(row).join("")}</div>`
     : !running ? `<p class="muted" style="font-size:14px;margin:0">Aucune radio trouvée pour l'instant. « Chercher en DAB+ » parcourt les canaux 5A à 13F ; « Chercher en FM » repère les stations de 87,5 à 108 MHz et lit leur nom RDS.</p>` : "";
-  box.innerHTML = state + prog + list + (sc.error ? `<p style="color:var(--accent2);font-size:13px">${esc(sc.error)}</p>` : "") + (fm.error ? `<p style="color:var(--accent2);font-size:13px">${esc(fm.error)}</p>` : "");
+  const html = state + prog + list + (sc.error ? `<p style="color:var(--accent2);font-size:13px">${esc(sc.error)}</p>` : "") + (fm.error ? `<p style="color:var(--accent2);font-size:13px">${esc(fm.error)}</p>` : "");
+  if (html !== box._html) {  // rafraîchi pendant la recherche : on garde la position de défilement de la liste
+    const keep = box.querySelector(".adm-list")?.scrollTop || 0, y = window.scrollY;
+    box.innerHTML = html; box._html = html;
+    const l = box.querySelector(".adm-list"); if (l) l.scrollTop = keep;
+    window.scrollTo(0, y);
+  }
   if (running) setTimeout(() => { if (document.body.contains(box)) dabPanel(v); }, 4000);
 }
 
