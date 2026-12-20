@@ -455,3 +455,63 @@ def test_host_names():
     assert host_names("Le Service Culture & Yves Calvi") == ["Yves Calvi"]
     assert host_names("Sidonie Bonnec et Thomas Hugues") == ["Sidonie Bonnec", "Thomas Hugues"]
     assert host_names(None) == []
+
+
+def test_one_card_per_radio(client):
+    from onderra import multisource
+    assert multisource.same_radio("NOSTALGIE LYON", "Nostalgie HQ")
+    assert multisource.same_radio("SUD RADIO", "Sud Radio") and not multisource.same_radio("France Inter", "France Info")
+    a = client.post("/api/stations", json={"id": "rb-sud", "name": "Sud Radio", "url": "http://x/sud.mp3", "codec": "MP3", "bitrate": 128}).json()
+    # la même radio trouvée par la clé rejoint la fiche internet
+    b = client.post("/api/stations", json={"id": "dab-6A-f2", "name": "SUD RADIO", "url": "dab://6A/0xf2"}).json()
+    assert b["id"] == "rb-sud" and b["merged"]
+    assert [s["kind"] for s in b["sources"]] == ["web", "dab"] and b["url"] == "http://x/sud.mp3"
+    assert len(client.get("/api/stations").json()) == 1
+    # choisir l'antenne
+    st = client.put("/api/stations/rb-sud/source", json={"url": "dab://6A/0xf2"}).json()
+    assert st["url"] == "dab://6A/0xf2" and st["source_kind"] == "dab"
+    assert client.put("/api/stations/rb-sud/source", json={"url": "http://autre"}).status_code == 400
+    # doublon créé de force puis rassemblé
+    client.post("/api/stations", json={"id": "fm-x", "name": "Sud Radio Lyon", "url": "fm://99.8", "separate": True})
+    assert client.get("/api/stations-duplicates").json()[0][0]["id"] == "rb-sud"
+    client.post("/api/shows", json={"station_id": "fm-x", "title": "Le matin", "days": "01234", "start": "07:00", "duration": 60})
+    m = client.post("/api/stations/rb-sud/merge", json={"other": "fm-x"}).json()
+    assert {s["url"] for s in m["sources"]} == {"http://x/sud.mp3", "dab://6A/0xf2", "fm://99.8"}
+    assert client.get("/api/stations/fm-x/buffer").status_code == 404
+    assert client.get("/api/stations-duplicates").json() == []
+    r = client.delete("/api/stations/rb-sud/sources", params={"url": "dab://6A/0xf2"}).json()
+    assert len(r["sources"]) == 2
+    assert client.get("/api/stations/rb-sud").status_code in (200, 404, 405)
+
+
+def test_source_choice_rules(client, monkeypatch):
+    from onderra import dab, sdr
+    started = []
+    monkeypatch.setattr(dab, "resolve", lambda url, base: (started.append(url), "http://127.0.0.1:1/none")[1])
+    monkeypatch.setattr(sdr, "fm_command", lambda sid, f, out: (started.append(f"fm {f}"), ["sleep", "30"])[1])
+    core = client.core
+    tm = core.tuners
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "dab://6A/0xf1"})
+    client.post("/api/stations/rtl/sources", json={"url": "http://127.0.0.1:1/rtl.mp3"})
+    st = {s["id"]: s for s in core.db.q("SELECT * FROM stations")}
+    now = time.time()
+    # enregistrement : internet d'abord, même si l'antenne est la source choisie
+    tm.want("rtl", "rec1", now + 600)
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"].startswith("http")
+    # le flux internet tombe : bascule sur l'antenne
+    tm.tuners["rtl"] = type("T", (), {"url": "http://127.0.0.1:1/rtl.mp3", "fails": 3, "last_error": "404"})()
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"] == "dab://6A/0xf1" and "rtl" in tm.fallback
+    tm.tuners.clear(); tm.fallback.clear(); tm.wants.clear()
+    # sport en direct écouté : l'antenne, même si internet est choisi
+    client.put("/api/stations/rtl/source", json={"url": "http://127.0.0.1:1/rtl.mp3"})
+    st = {s["id"]: s for s in core.db.q("SELECT * FROM stations")}
+    core.db.x("INSERT INTO guide(station_id,start,end,title) VALUES('rtl',?,?,'Multiplex Ligue 1')", (now - 60, now + 3600))
+    tm.want("rtl", "listen", now + 600)
+    assert tm.choose_sources(st, {"rtl"}, now)["rtl"] == "dab://6A/0xf1"
+    assert tm.status("rtl")["sport"] and tm.status("rtl")["has_air"]
+    # clé déjà prise par un enregistrement FM : la radio sport reste sur internet
+    client.post("/api/stations", json={"id": "fm-1", "name": "Chérie", "url": "fm://91.1"})
+    tm.want("fm-1", "rec2", now + 600)
+    tm.tick()
+    assert tm.tuners["rtl"].url.startswith("http") and tm.tuners["fm-1"].url == "fm://91.1"
+    tm.shutdown()

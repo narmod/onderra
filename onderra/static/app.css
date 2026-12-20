@@ -512,3 +512,19 @@ main { padding: 16px 16px calc(var(--tabs-h) + var(--mini-h) + 30px + var(--safe
   .mc .mi.mine em { display: none; }
   .mc .mlogos .ml { width: 10px; height: 10px; flex-basis: 10px; font-size: 0; }
 }
+
+/* source reçue : antenne / internet de secours / sport en direct */
+.sbadge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;padding:2px 7px;border-radius:999px;margin-right:6px;vertical-align:1px;
+  background:color-mix(in srgb,var(--text) 10%,transparent);color:var(--muted);white-space:nowrap}
+.sbadge.air{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.sbadge.sport{background:#16a34a;color:#fff}
+.sbadge.sport.warn{background:#d97706}
+.sbadge.warn{background:color-mix(in srgb,#d97706 22%,transparent);color:#d97706}
+.p-badge{min-height:0;margin-bottom:4px}
+.p-badge:empty{display:none}
+.src-list .src{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:12px;border:1px solid color-mix(in srgb,var(--muted) 25%,transparent);margin-bottom:6px;cursor:pointer}
+.src-list .src.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.src-list .src .k{font-size:11px;font-weight:700;min-width:58px;text-align:center;padding:3px 6px;border-radius:8px;background:color-mix(in srgb,var(--muted) 18%,transparent)}
+.src-list .src .l{flex:1;min-width:0;font-size:14px;overflow:hidden;text-overflow:ellipsis}
+.src-list .src .l small{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.src-list .src button{background:none;border:0;color:var(--muted);font-size:18px;cursor:pointer;padding:2px 6px}

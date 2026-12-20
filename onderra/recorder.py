@@ -80,6 +80,8 @@ class Recorder:
                 self.tuners.want(r["station_id"], f"rec{r['id']}", r["end"] + 120)
             if r["status"] == "scheduled" and r["start"] <= now < r["end"]:
                 self.db.x("UPDATE recordings SET status='recording' WHERE id=?", (r["id"],))
+            if r["start"] <= now < r["end"]:
+                self.note_via(r)
         # 3) exporter les enregistrements terminés
         for r in self.db.q("SELECT * FROM recordings WHERE status IN ('scheduled','recording') "
                            "AND end + ? < ?", (SEGMENT_GRACE, now)):
@@ -90,6 +92,21 @@ class Recorder:
                             "ORDER BY start DESC LIMIT -1 OFFSET ?", (show["id"], max(1, show["keep"])))
             for r in old:
                 self.delete(r["id"])
+
+    def note_via(self, r: dict) -> None:
+        """Retient par où l'enregistrement a été reçu (internet, DAB+, FM, sport en direct)."""
+        t = self.tuners.tuners.get(r["station_id"])
+        if not t or not t.running():
+            return
+        u = t.url.lower()
+        kinds = {"dab" if u.startswith("dab://") else "fm" if u.startswith("fm://") else "web"}
+        if r["station_id"] in self.tuners.fallback:
+            kinds.add("secours")
+        if self.tuners.is_live_sport(r["station_id"], time.time()):
+            kinds.add("sport")
+        have = set(filter(None, (r.get("via") or "").split(",")))
+        if not kinds <= have:
+            self.db.x("UPDATE recordings SET via=? WHERE id=?", (",".join(sorted(have | kinds)), r["id"]))
 
     def export(self, rec_id: int) -> dict:
         with self.busy:

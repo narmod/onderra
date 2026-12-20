@@ -314,6 +314,8 @@ const P = {
     $(".p-title").textContent = title;
     $(".p-sub").textContent = live ? (show ? c.title : "") : c.sub || "";
     $(".p-track").textContent = live && track ? "♪ " + track : "";
+    const pb = live ? srcBadge(this.buf) : "";
+    if ($(".p-badge").innerHTML !== pb) $(".p-badge").innerHTML = pb;
     $$("[data-act=showstart],[data-act=clip],[data-act=rec],[data-act=live],[data-act=stpage]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
     $("[data-act=speed]").classList.toggle("hidden", live);
     $("[data-act=speed]").textContent = this.speed + "×";
@@ -560,6 +562,22 @@ function route() {
   window.scrollTo(0, 0);
 }
 
+// source réellement reçue : antenne, internet, secours, sport en direct
+function srcKind(url) { return !url ? "" : url.startsWith("dab://") ? "DAB+" : url.startsWith("fm://") ? "FM" : "internet"; }
+function srcBadge(b) {
+  if (!b || !b.running || !b.source) return "";
+  const k = srcKind(b.source);
+  if (b.sport && (k !== "internet" || b.has_air)) return `<span class="sbadge sport ${k === "internet" ? "warn" : ""}" title="${esc(b.note || "Sport en direct")}">⚽ DIRECT · ${k}${k === "internet" ? " (secours)" : ""}</span>`;
+  if (b.fallback || /occupée/.test(b.note || "")) return `<span class="sbadge warn" title="${esc(b.note || "")}">${k} (secours)</span>`;
+  return k !== "internet" ? `<span class="sbadge air">📡 ${k}</span>` : "";
+}
+function viaBadges(via) {
+  const v = new Set((via || "").split(",").filter(Boolean)); if (!v.size) return "";
+  const k = ["dab", "fm", "web"].filter((x) => v.has(x)).map((x) => ({ dab: "DAB+", fm: "FM", web: "internet" })[x]).join(" + ");
+  return (v.has("sport") ? `<span class="sbadge sport">⚽ DIRECT · ${k}</span>` : `<span class="sbadge ${v.has("dab") || v.has("fm") ? "air" : ""}">${k}</span>`) +
+    (v.has("secours") ? ' <span class="sbadge warn">secours</span>' : "");
+}
+
 function stationCard(st) {
   const playing = P.cur && P.cur.id === st.id && !audio().paused;
   const on = st.on_air;
@@ -567,7 +585,7 @@ function stationCard(st) {
   if (on && on.end > on.start) bar = `<div class="bar"><i style="width:${Math.min(100, ((now() - on.start) / (on.end - on.start)) * 100)}%"></i></div>`;
   const rw = st.buffer && st.buffer.first ? now() - st.buffer.first : 0;
   const badge = rw > 120 ? `<span class="badge rw">↺ ${human(rw)}</span>` : st.always_buffer ? '<span class="badge">↺ tampon</span>' : "";
-  const line = on ? esc(on.title) : st.now_playing ? "♪ " + esc(st.now_playing.title) : '<span class="muted">En direct</span>';
+  const line = srcBadge(st.buffer) + (on ? esc(on.title) : st.now_playing ? "♪ " + esc(st.now_playing.title) : '<span class="muted">En direct</span>');
   return `<div class="st ${playing ? "playing" : ""}" role="button" tabindex="0" data-play="${esc(st.id)}">${badge}${logo(st)}
     <div><div class="name">${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}${esc(st.name)}</div>
     <div class="show">${line}</div>${st.next_show ? `<div class="next">Ensuite ${hm(st.next_show.start)} · ${esc(st.next_show.title)}</div>` : ""}
@@ -962,19 +980,74 @@ function showForm(sh) {
 
 function stationSettings(id) {
   const st = S.stations.find((s) => s.id === id); if (!st) return;
+  const others = S.stations.filter((x) => x.id !== id);
   sheet(`<h3>${esc(st.name)}</h3>
+    <div class="field"><label>Source d'écoute</label><div class="src-list" data-srclist><div class="spinner"></div></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn ghost small" data-sheet-act="suggest">Chercher d'autres sources</button><button class="btn ghost small" data-sheet-act="addurl">Ajouter une adresse</button></div>
+      <div class="hint">Touchez une source pour l'écouter. Les enregistrements passent par internet quand la radio en a un, et basculent sur l'antenne si le flux tombe (si la clé est libre). Le sport en direct s'écoute par l'antenne.</div></div>
     <label class="switch"><span><b>Tampon permanent</b><br><small class="muted">Toujours reçue par le serveur : retour en arrière de ${S.settings.buffer_hours} h dès l'ouverture. Consomme ~${Math.round((S.settings.buffer_kbps || 96) * 0.45)} Mo/h de disque, effacés au fil de l'eau.</small></span><input type="checkbox" name="always" ${st.always_buffer ? "checked" : ""}></label>
     <div class="field"><label>Grille des programmes</label><a class="btn ghost small" href="#/admin/${encodeURIComponent(id)}" data-sheet-act="admin">Choisir la source ou régler un lecteur sur mesure ›</a></div>
-    <div class="field"><label>Adresse du flux</label><input name="url" value="${esc(st.url)}"></div>
+    ${others.length ? `<div class="field"><label>Rassembler un doublon dans cette fiche</label><div class="row" style="gap:8px"><select name="merge" style="flex:1"><option value="">Choisir une radio…</option>${others.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join("")}</select><button class="btn ghost small" data-sheet-act="merge">Rassembler</button></div>
+      <div class="hint">Ses sources, ses émissions, ses enregistrements et sa grille rejoignent « ${esc(st.name)} », puis sa fiche disparaît.</div></div>` : ""}
     <div class="row" style="justify-content:space-between;margin-top:8px"><button class="btn ghost" data-sheet-act="remove">Retirer des favoris</button><button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
   async (act, card) => {
     if (act === "remove") { await api("stations/" + encodeURIComponent(id), { method: "DELETE" }); closeSheet(); toast("Retirée de vos radios"); route(); return; }
     if (act === "admin") { closeSheet(); return; }
+    if (act === "suggest") return loadSources(card, id, true);
+    if (act === "addurl") {
+      const url = prompt("Adresse du flux (https://…, dab://canal/sid ou fm://89.5)"); if (!url) return;
+      try { await api(`stations/${encodeURIComponent(id)}/sources`, { method: "POST", body: { url: url.trim() } }); loadSources(card, id); } catch (e) { toast(e.message); }
+      return;
+    }
+    if (act === "merge") {
+      const o = card.querySelector("[name=merge]").value; if (!o) return toast("Choisissez la radio à rassembler");
+      const on = others.find((x) => x.id === o);
+      if (!confirm(`Rassembler « ${on.name} » dans « ${st.name} » ?`)) return;
+      try { await api(`stations/${encodeURIComponent(id)}/merge`, { method: "POST", body: { other: o } }); S.stations = await api("stations"); closeSheet(); toast(`« ${on.name} » rassemblée dans « ${st.name} »`); route(); }
+      catch (e) { toast(e.message); }
+      return;
+    }
     if (act !== "save") return;
-    const body = { always_buffer: card.querySelector("[name=always]").checked ? 1 : 0, url: card.querySelector("[name=url]").value.trim() };
+    const body = { always_buffer: card.querySelector("[name=always]").checked ? 1 : 0 };
     try { await api("stations/" + encodeURIComponent(id), { method: "PATCH", body }); closeSheet(); toast("Station mise à jour"); route(); }
     catch (e) { toast(e.message); }
+  }, (card) => {
+    loadSources(card, id);
+    card.onclick = async (e) => {  // remplacé à chaque ouverture (pas d'écouteurs empilés)
+      let b;
+      if ((b = e.target.closest("[data-srcdel]"))) {
+        e.stopPropagation();
+        try { await api(`stations/${encodeURIComponent(id)}/sources?url=${encodeURIComponent(b.dataset.srcdel)}`, { method: "DELETE" }); loadSources(card, id); } catch (err) { toast(err.message); }
+      } else if ((b = e.target.closest("[data-srcadd]"))) {
+        const src = JSON.parse(b.dataset.srcadd); b.disabled = true;
+        try { await api(`stations/${encodeURIComponent(id)}/sources`, { method: "POST", body: src }); toast("Source ajoutée"); loadSources(card, id); } catch (err) { toast(err.message); b.disabled = false; }
+      } else if ((b = e.target.closest("[data-srcuse]"))) {
+        try {
+          const ns = await api(`stations/${encodeURIComponent(id)}/source`, { method: "PUT", body: { url: b.dataset.srcuse } });
+          const i = S.stations.findIndex((x) => x.id === id); if (i >= 0) S.stations[i] = ns;
+          toast(`Écoute par ${srcKind(b.dataset.srcuse)}`); loadSources(card, id);
+        } catch (err) { toast(err.message); }
+      }
+    };
   });
+}
+async function loadSources(card, id, suggest) {
+  const box = card.querySelector("[data-srclist]"); if (!box) return;
+  if (suggest) box.insertAdjacentHTML("beforeend", '<div class="spinner" data-sugspin></div>');
+  let r;
+  try { r = await api(`stations/${encodeURIComponent(id)}/sources${suggest ? "?suggest=1" : ""}`); } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  const kk = (k) => ({ dab: "DAB+", fm: "FM", web: "Internet" })[k];
+  const live = r.status && r.status.running ? r.status.source : null;
+  let html = r.sources.map((s) => `<div class="src ${s.active ? "on" : ""}" data-srcuse="${esc(s.url)}"><span class="k">${kk(s.kind)}</span>
+    <span class="l">${esc(s.label)}${s.active ? " · choisie" : ""}${live === s.url && !s.active ? " · reçue en ce moment" : ""}<small>${esc(s.url)}${s.origin ? " · " + esc(s.origin) : ""}</small></span>
+    ${r.sources.length > 1 ? `<button data-srcdel="${esc(s.url)}" aria-label="Retirer cette source">×</button>` : ""}</div>`).join("");
+  if (r.status && r.status.note) html += `<p class="muted" style="font-size:13px;margin:4px 0 8px">${srcBadge(r.status)}${esc(r.status.note)}</p>`;
+  if (suggest) {
+    html += r.suggestions.length ? `<p style="font-size:13px;margin:10px 0 6px"><b>Trouvées ailleurs</b> (annuaire internet, clé radio)</p>` + r.suggestions.map((s) => `<div class="src"><span class="k">${kk(s.kind)}</span>
+      <span class="l">${esc(s.label)}<small>${esc(s.name)} · ${esc(s.url)}</small></span><button class="btn small" data-srcadd='${esc(JSON.stringify({ url: s.url, codec: s.codec, bitrate: s.bitrate, origin: s.origin }))}'>Ajouter</button></div>`).join("")
+      : `<p class="muted" style="font-size:13px">Aucune autre source trouvée${r.error ? " (annuaire : " + esc(r.error) + ")" : ""}. Lancez une recherche DAB+/FM dans Administration pour les radios captées par la clé.</p>`;
+  }
+  box.innerHTML = html;
 }
 
 // ------------------------------------------------------------------ administration
@@ -1020,12 +1093,18 @@ function guideRow(g) {
 views.admin = async (v, focus) => {
   const status = await api("admin/status");
   if (!status.ok) { try { await adminLogin(); } catch (e) { v.innerHTML = `<div class="empty"><b>Administration</b>Mot de passe demandé.<div style="margin-top:12px"><a class="btn small" href="#/admin">Réessayer</a></div></div>`; return; } }
-  const data = await api("admin/guides");
+  const [data, dups] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => [])]);
   S.admin = data;
+  const KN = { dab: "DAB+", fm: "FM", web: "internet" };
+  const dupHtml = dups.length ? `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Doublons à rassembler</h3></div>
+    <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Ces fiches semblent être la même radio. « Rassembler » n'en garde qu'une, avec toutes les sources (internet, DAB+, FM), les émissions, les enregistrements et la grille.</p>
+    <div class="adm-list">${dups.map((g) => `<div class="adm-row"><div class="adm-main"><b>${g.map((x) => esc(x.name) + ` <span class="sbadge">${KN[x.kind]}</span>`).join(" · ")}</b></div>
+      <div class="adm-act"><button class="btn small" data-admmerge='${esc(JSON.stringify(g.map((x) => x.id)))}'>Rassembler dans « ${esc(g[0].name)} »</button></div></div>`).join("")}</div></section>` : "";
   v.innerHTML = `<section class="section"><div class="section-head"><h2>Administration</h2><a class="link" href="#/guide">Grilles ›</a></div>
     <div class="section-head"><h3 style="font:600 18px var(--serif)">Grilles des radios</h3><button class="btn ghost small" data-admall>Tout relire</button></div>
     <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour chaque radio favorite : d'où vient sa grille et ce qu'Onderra a trouvé. « Régler » permet de changer de source ou de décrire un lecteur sur mesure pour le site de la radio.</p>
     <div class="adm-list">${data.stations.map(guideRow).join("") || '<div class="empty">Aucune radio favorite.</div>'}</div></section>
+    ${dupHtml}
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button></div></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
@@ -1045,17 +1124,23 @@ views.admin = async (v, focus) => {
       catch (err) { toast(err.message); b.disabled = false; b.textContent = "Relire"; }
       return;
     }
+    if ((b = t.closest("[data-admmerge]"))) {
+      const ids = JSON.parse(b.dataset.admmerge); b.disabled = true;
+      try { for (const o of ids.slice(1)) await api(`stations/${encodeURIComponent(ids[0])}/merge`, { method: "POST", body: { other: o } }); toast("Fiches rassemblées"); S.stations = await api("stations"); }
+      catch (err) { toast(err.message); }
+      return reload();
+    }
     if ((b = t.closest("[data-dabscan]"))) { b.disabled = true; try { await api("dab/scan", { method: "POST", body: {} }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
     if ((b = t.closest("[data-fmscan]"))) { b.disabled = true; try { await api("fm/scan", { method: "POST" }); } catch (err) { toast(err.message); } b.disabled = false; return dabPanel(v); }
     if ((b = t.closest("[data-radioall]"))) {
       b.disabled = true; b.textContent = "Ajout…";
-      try { const r = await api("radio/add-found", { method: "POST", body: {} }); toast(`${r.added.length} radio(s) ajoutée(s)`); } catch (err) { toast(err.message); }
+      try { const r = await api("radio/add-found", { method: "POST", body: {} }); toast(`${r.added.length} radio(s) ajoutée(s)` + (r.linked.length ? `, ${r.linked.length} rattachée(s) à une fiche existante` : "")); } catch (err) { toast(err.message); }
       return dabPanel(v);
     }
     if ((b = t.closest("[data-dabadd]"))) {
       const f = JSON.parse(b.dataset.dabadd); b.disabled = true;
       const id = f.kind === "fm" ? `fm-${String(f.sid).replace(".", "-")}` : `dab-${f.channel}-${f.sid.replace(/^0x/, "")}`;
-      try { await api("stations", { method: "POST", body: { id, name: f.name, url: f.url, tags: f.kind, country: "FR" } }); toast(`${f.name} ajoutée à vos radios`); dabPanel(v); }
+      try { const st = await api("stations", { method: "POST", body: { id, name: f.name, url: f.url, tags: f.kind, country: "FR" } }); toast(st.merged ? `${f.name} rattachée à « ${st.name} »` : `${f.name} ajoutée à vos radios`); dabPanel(v); }
       catch (err) { toast(err.message); b.disabled = false; }
       return;
     }
@@ -1090,8 +1175,9 @@ async function dabPanel(v) {
     : st.idle ? `<p class="muted" style="font-size:14px;margin:0 0 10px">Clé radio ${where}, ${st.fm ? `en FM sur ${esc(st.fm)} MHz` : "au repos"}.</p>`
     : `<p class="muted" style="font-size:14px;margin:0 0 10px">Clé radio ${where}${st.ensemble ? ` · bouquet « ${esc(st.ensemble)} »${st.channel ? " canal " + esc(st.channel) : ""}` : ""}${st.snr != null ? ` · signal ${Number(st.snr).toFixed(1)} dB` : ""}.</p>`;
   const todo = found.filter((f) => !f.added);
-  const row = (f) => `<div class="adm-row"><div class="thumb">${esc(f.kind === "fm" ? "FM" : f.channel)}</div><div class="adm-main"><b>${esc(f.name)}</b><small>${f.kind === "fm" ? esc(f.ensemble) : `${esc(f.ensemble || "")} · canal ${esc(f.channel)}`}${f.dls ? " · " + esc(f.dls) : ""}</small></div>
-      <div class="adm-act">${f.added ? '<span class="muted" style="font-size:13px">Ajoutée</span>' : `<button class="btn small" data-dabadd='${esc(JSON.stringify(f))}'>Ajouter</button>`}</div></div>`;
+  const row = (f) => `<div class="adm-row"><div class="thumb">${esc(f.kind === "fm" ? "FM" : f.channel)}</div><div class="adm-main"><b>${esc(f.name)}</b><small>${f.kind === "fm" ? esc(f.ensemble) : `${esc(f.ensemble || "")} · canal ${esc(f.channel)}`}${f.dls ? " · " + esc(f.dls) : ""}</small>
+      ${f.twin && !f.added ? `<small style="color:var(--accent)">rejoindra la fiche « ${esc(f.twin)} »</small>` : ""}</div>
+      <div class="adm-act">${f.added ? '<span class="muted" style="font-size:13px">Dans vos radios</span>' : `<button class="btn small" data-dabadd='${esc(JSON.stringify(f))}'>${f.twin ? "Rattacher" : "Ajouter"}</button>`}</div></div>`;
   const list = found.length ? `${todo.length > 1 ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn small" data-radioall>Tout ajouter (${todo.length})</button></div>` : ""}
       <div class="adm-list">${found.map(row).join("")}</div>`
     : !running ? `<p class="muted" style="font-size:14px;margin:0">Aucune radio trouvée pour l'instant. « Chercher en DAB+ » parcourt les canaux 5A à 13F ; « Chercher en FM » repère les stations de 87,5 à 108 MHz et lit leur nom RDS.</p>` : "";
@@ -1211,7 +1297,7 @@ async function searchDir() {
   } catch (e) { box.innerHTML = `<div class="empty"><b>Annuaire injoignable</b>${esc(e.message)}</div>`; return; }
   if (!EX.results.length) { box.innerHTML = '<div class="empty">Aucune radio trouvée.</div>'; return; }
   box.innerHTML = `<div class="list">${EX.results.map((r, i) => `<div class="item">${logo(r, "thumb")}
-    <div class="txt"><b>${esc(r.name)}</b><small>${esc([r.country, r.codec && r.codec + (r.bitrate ? " " + r.bitrate + " k" : ""), (r.tags || "").split(",").slice(0, 3).join(", ")].filter(Boolean).join(" · "))}</small></div>
+    <div class="txt"><b>${esc(r.name)}</b><small>${esc([r.country, r.codec && r.codec + (r.bitrate ? " " + r.bitrate + " k" : ""), (r.tags || "").split(",").slice(0, 3).join(", ")].filter(Boolean).join(" · "))}</small>${r.twin ? `<small style="color:var(--accent)">Déjà dans vos radios (« ${esc(r.twin.name)} ») : l'étoile ajoute ce flux comme autre source</small>` : ""}</div>
     <div class="acts"><button data-explay="${i}" aria-label="Écouter">${ICON.play}</button>
     <button data-exfav="${i}" class="${r.favorite ? "on" : ""}" aria-label="Favori">${r.favorite ? ICON.starFill : ICON.star}</button></div></div>`).join("")}</div>`;
 }
@@ -1300,14 +1386,14 @@ views.library = async (v) => {
     body = done.length ? `<div class="list">${done.map((r) => {
       const pr = r.progress, pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
       return `<div class="item"><button class="txt" style="text-align:left" ${r.status === "done" ? `data-recplay='${esc(JSON.stringify({ url: `api/recordings/${r.id}/audio`, title: r.title, sub: `${r.station_name || ""} · ${dayLabel(r.start)} ${hm(r.start)}`, art: r.logo || r.favicon, key: `rec:${r.id}`, position: pr ? pr.position : 0, duration: r.end - r.start }))}'` : ""}>
-        <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start)}${r.size ? " · " + bytes(r.size) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
+        <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start)}${r.size ? " · " + bytes(r.size) : ""}${r.via ? " · " + viaBadges(r.via) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
         ${pct && !(pr && pr.done) ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</button>
         <div class="acts">${r.status === "done" ? `<a href="api/recordings/${r.id}/audio" download aria-label="Télécharger" style="width:36px;height:36px;display:grid;place-items:center;color:var(--muted)">${ICON.dl}</a>` : ""}
         <button data-recdel="${r.id}" aria-label="Supprimer">${ICON.trash}</button></div></div>`;
     }).join("")}</div>` : `<div class="empty"><b>Rien d'enregistré pour l'instant</b>Dans les grilles, touchez une émission pour l'enregistrer, ou dans le lecteur, gardez les 30 dernières minutes.</div>`;
   } else if (libTab === "upcoming") {
     body = upcoming.length ? `<div class="list">${upcoming.map((r) => `<div class="item"><div class="thumb">${r.status === "recording" ? '<span style="color:var(--live)">●</span>' : ICON.rec}</div>
-      <div class="txt"><b>${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)}–${hm(r.end)}${r.status === "recording" ? " · en cours" : r.status === "exporting" ? " · finalisation" : ""}</small></div>
+      <div class="txt"><b>${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)}–${hm(r.end)}${r.status === "recording" ? " · en cours" : r.status === "exporting" ? " · finalisation" : ""}${r.via ? " · " + viaBadges(r.via) : ""}</small></div>
       <div class="acts"><button data-recdel="${r.id}" aria-label="Annuler">${ICON.trash}</button></div></div>`).join("")}</div>` : `<div class="empty">Aucun enregistrement programmé.</div>`;
   } else {
     body = `${shows.length ? `<div class="list">${shows.map((s) => `<div class="item"><div class="txt"><b>${esc(s.title)}</b>
@@ -1383,6 +1469,7 @@ async function openSettings(skinsOnly = false) {
       <div class="field" style="flex:1"><label>Qualité des enregistrements</label><select name="record_kbps">${opt([48, 64, 96, 128], s.record_kbps, (x) => `${x} kbit/s (${Math.round(x * 0.45)} Mo/h)`)}</select></div></div>
     <div class="row"><div class="field" style="flex:1"><label>Préchargement</label><select name="preroll_minutes">${opt([2, 5, 10, 15, 30], s.preroll_minutes, (x) => x + " min avant")}</select></div>
       <div class="field" style="flex:1"><label>Garder une radio quittée (zapping)</label><select name="linger_minutes">${opt([5, 10, 20, 60, 180], s.linger_minutes, (x) => human(x * 60))}</select></div></div>
+    <label class="switch"><span><b>Sport en direct par l'antenne</b><br><small class="muted">Pendant un match (repéré dans la grille), l'écoute passe en DAB+ ou FM quand la radio y est captée : quelques secondes de retard au lieu de 20 à 60 s. Les enregistrements restent sur internet.</small></span><input type="checkbox" name="sport_on_air" ${s.sport_on_air !== false ? "checked" : ""}></label>
     <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
       <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
     <div class="field"><label>Home Assistant (pour « Écouter sur… » avec Music Assistant)</label>
@@ -1398,6 +1485,7 @@ async function openSettings(skinsOnly = false) {
     if (act !== "save") return;
     const body = {};
     ["buffer_hours", "demand_minutes", "buffer_kbps", "record_kbps", "preroll_minutes", "linger_minutes"].forEach((k) => body[k] = +card.querySelector(`[name=${k}]`).value);
+    body.sport_on_air = card.querySelector("[name=sport_on_air]").checked;
     body.base_url = card.querySelector("[name=base_url]").value.trim();
     body.ha_url = card.querySelector("[name=ha_url]").value.trim();
     const hat = card.querySelector("[name=ha_token]").value.trim(); if (hat) body.ha_token = hat;
@@ -1475,8 +1563,9 @@ function bind() {
     if ((b = t.closest("[data-exfav]"))) {
       const r = EX.results[+b.dataset.exfav];
       try {
+        if (r.favorite && r.twin) { toast("Ce flux est une source d'une de vos radios : retirez-le depuis sa fiche (⋯ › Sources)"); return; }
         if (r.favorite) { await api("stations/" + encodeURIComponent(r.id), { method: "DELETE" }); r.favorite = false; toast("Retirée de vos radios"); }
-        else { await ensureStation(r, true); r.favorite = true; toast(`${r.name} ajoutée à vos radios`); }
+        else { const st = await ensureStation(r, true); r.favorite = true; toast(st.merged ? `Flux ajouté comme source de « ${st.name} »` : `${r.name} ajoutée à vos radios`); }
         b.classList.toggle("on", r.favorite); b.innerHTML = r.favorite ? ICON.starFill : ICON.star;
       } catch (err) { toast(err.message); }
       return;

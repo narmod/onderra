@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -149,6 +150,14 @@ def ffmpeg_command(url: str, out_dir: Path, run: int, kbps: int) -> list[str]:
     return cmd
 
 
+SPORT_RE = re.compile(
+    r"\b(match|matchs|foot(ball)?|ligue ?1|ligue des champions|champions league|coupe du monde|coupe de france|"
+    r"euro 20\d\d|multiplex|rugby|top ?14|xv de france|tour de france|roland|jeux olympiques|JO 20\d\d|grand prix|"
+    r"formule ?1|f1|moto ?gp|basket|handball|tennis|cyclisme|ol\b|om\b|psg|asse|bleus|en direct du stade|"
+    r"tout le sport|sports? (en )?direct|radio foot|direct sport|intégrale sport|rmc sport)",
+    re.I)
+
+
 @dataclass
 class Want:
     reason: str
@@ -169,6 +178,8 @@ class TunerManager:
         self._stop = threading.Event()
         self.thread: threading.Thread | None = None
         self.last_cleanup = 0.0
+        self.fallback: dict[str, tuple[str, float]] = {}   # radio → (source de secours, jusqu'à)
+        self.notes: dict[str, str] = {}                    # pourquoi une autre source que celle choisie
         self.root.mkdir(parents=True, exist_ok=True)
 
     # --- besoins -------------------------------------------------------
@@ -201,6 +212,11 @@ class TunerManager:
             "live": last["e"] if last else None,
             "error": (t.last_error if t else "") or "",
             "wanted": self.wanted(station_id),
+            "source": t.url if t else None,
+            "note": self.notes.get(station_id, ""),
+            "fallback": station_id in self.fallback,
+            "has_air": self.has_air(station_id),
+            "sport": self.is_live_sport(station_id, time.time()),
         }
 
     # --- boucle ---------------------------------------------------------
@@ -222,31 +238,109 @@ class TunerManager:
                 log.exception("tuner tick")
             self._stop.wait(1.0)
 
+    FAILS_BEFORE_FALLBACK = 3
+    FALLBACK_SECONDS = 600
+
+    @staticmethod
+    def web_alt(st: dict) -> str | None:
+        from .multisource import sources_of
+        return next((s["url"] for s in sources_of(st) if s["kind"] == "web"), None)
+
+    def has_air(self, sid: str) -> bool:
+        from .multisource import sources_of
+        st = self.db.one("SELECT url, sources FROM stations WHERE id=?", (sid,))
+        return bool(st) and any(s["kind"] != "web" for s in sources_of(st))
+
+    def is_live_sport(self, sid: str, now: float) -> bool:
+        if not self.settings().get("sport_on_air", True):
+            return False
+        g = self.db.one("SELECT title, subtitle, description FROM guide WHERE station_id=? AND start<=? AND end>? "
+                        "ORDER BY start DESC LIMIT 1", (sid, now, now))
+        return bool(g and SPORT_RE.search(" ".join(filter(None, (g["title"], g["subtitle"], g["description"])))))
+
+    def choose_sources(self, stations: dict, wanted: set, now: float) -> dict[str, str]:
+        """Source utilisée par chaque radio voulue.
+
+        - celle choisie dans la fiche ;
+        - pour un enregistrement, internet d'abord (la clé reste libre, pas de souci de réception) ;
+        - si le flux tombe (3 échecs de suite), bascule 10 min sur l'autre type de source (antenne ↔ internet).
+        """
+        from .multisource import kind_of, sources_of
+        urls = {}
+        for sid in wanted:
+            st = stations[sid]
+            srcs = sources_of(st)
+            web = [s["url"] for s in srcs if s["kind"] == "web"]
+            air = [s["url"] for s in srcs if s["kind"] != "web"]
+            u = st["url"]
+            rec = any(r.startswith("rec") and t > now for r, t in self.wants.get(sid, {}).items())
+            listen = self.wants.get(sid, {}).get("listen", 0) > now
+            if listen and air and self.is_live_sport(sid, now):
+                if kind_of(u) == "web":
+                    u = air[0]  # sport en direct écouté : l'antenne a bien moins de retard qu'internet
+            elif rec and kind_of(u) != "web" and web:
+                u = web[0]
+            fb = self.fallback.get(sid)
+            if fb and fb[1] > now and fb[0] in web + air:
+                u = fb[0]
+            else:
+                if fb:
+                    self.fallback.pop(sid, None)
+                    self.notes.pop(sid, None)
+                t = self.tuners.get(sid)
+                if t and t.url == u and t.fails >= self.FAILS_BEFORE_FALLBACK:
+                    alt = air if kind_of(u) == "web" else web
+                    if alt:
+                        log.warning("tuner %s : %s en panne, bascule sur %s", sid, u, alt[0])
+                        self.notes[sid] = "flux en panne (" + (t.last_error or "?")[:80] + "), bascule " + \
+                            ("sur l'antenne" if kind_of(u) == "web" else "sur internet")
+                        u = alt[0]
+                        self.fallback[sid] = (u, now + self.FALLBACK_SECONDS)
+            urls[sid] = u
+        return urls
+
     def tick(self, now: float | None = None) -> None:
         now = now or time.time()
         with self.lock:
             stations = {s["id"]: s for s in self.db.q(
-                "SELECT id,url,always_buffer FROM stations")}
+                "SELECT id,url,sources,codec,bitrate,always_buffer FROM stations")}
             wanted = {sid for sid in stations if self.wanted(sid, now)}
-            # la clé radio ne fait qu'une chose à la fois : un bouquet DAB+ OU une station FM (OU une recherche)
+            urls = self.choose_sources(stations, wanted, now)
             from . import sdr
-            res = {sid: sdr.resource(stations[sid]["url"]) for sid in wanted if sdr.is_sdr(stations[sid]["url"])}
+            res = {sid: sdr.resource(u) for sid, u in urls.items()}
             res = {k: v for k, v in res.items() if v}
+            web_alt = {sid: self.web_alt(stations[sid]) for sid in res}
             if sdr.ENGINE.scanning:
-                for sid in res:
-                    wanted.discard(sid)
+                for sid in res:  # recherche en cours : internet si possible, sinon on attend
+                    if web_alt[sid]:
+                        urls[sid] = web_alt[sid]
+                        self.fallback.pop(sid, None)
+                    else:
+                        wanted.discard(sid)
             elif len(set(res.values())) > 1:
                 def prio(sid):
                     w = self.wants.get(sid, {})
-                    return (any(r.startswith("rec") and u > now for r, u in w.items()), w.get("listen", 0), max(w.values(), default=0))
+                    # une bascule de secours ne prend jamais la clé à une radio qui l'utilise déjà
+                    return (sid not in self.fallback, any(r.startswith("rec") and u > now for r, u in w.items()),
+                            w.get("listen", 0), max(w.values(), default=0))
                 keep = res[max(res, key=prio)]
                 for sid, r in res.items():
                     if r != keep:
-                        wanted.discard(sid)
-                        t = self.tuners.get(sid)
-                        if t:
-                            t.last_error = "clé radio occupée (" + (f"bouquet {keep[1]}" if keep[0] == "dab" else f"FM {keep[1]} MHz") + ")"
+                        busy = "clé radio occupée (" + (f"bouquet {keep[1]}" if keep[0] == "dab" else f"FM {keep[1]} MHz") + ")"
+                        if web_alt[sid]:  # la radio a aussi un flux internet : on le prend
+                            urls[sid] = web_alt[sid]
+                            self.fallback.pop(sid, None)
+                            self.notes[sid] = busy + " : flux internet utilisé"
+                        else:
+                            wanted.discard(sid)
+                            t = self.tuners.get(sid)
+                            if t:
+                                t.last_error = busy
+            res = {sid: sdr.resource(urls[sid]) for sid in wanted if sdr.resource(urls[sid])}
             # arrêter d'abord ce qui n'est plus voulu (libère la clé radio)
+            for sid in list(self.fallback):
+                if sid not in wanted:
+                    del self.fallback[sid]
             for sid, t in list(self.tuners.items()):
                 if sid not in wanted:
                     t.stop()
@@ -261,10 +355,12 @@ class TunerManager:
             for sid in wanted:
                 st = stations[sid]
                 t = self.tuners.get(sid)
-                if t is None or t.url != st["url"]:
+                url = urls.get(sid, st["url"])
+                if t is None or t.url != url:
                     if t:
                         t.stop()
-                    t = Tuner(sid, st["url"], self.root, int(self.settings()["buffer_kbps"]))
+                        self.collect(t)
+                    t = Tuner(sid, url, self.root, int(self.settings()["buffer_kbps"]))
                     self.tuners[sid] = t
                 if not t.running() and now >= t.next_try:
                     if t.proc is not None:  # il vient de s'arrêter

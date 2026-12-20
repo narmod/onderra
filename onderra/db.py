@@ -99,6 +99,8 @@ MIGRATIONS = [
     ("nowplaying", "artist_image", "TEXT"),
     ("guide", "description", "TEXT"),      # résumé de l'émission
     ("guide", "hosts", "TEXT"),            # présentateurs / producteurs
+    ("stations", "sources", "TEXT"),
+    ("recordings", "via", "TEXT"),        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service
 ]
 
 

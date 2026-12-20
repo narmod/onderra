@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
+from . import multisource, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -32,6 +32,7 @@ STATIC = Path(__file__).parent / "static"
 DEFAULTS = {
     "buffer_hours": 3,          # tampon des stations favorites
     "demand_minutes": 60,       # tampon des autres stations écoutées
+    "sport_on_air": True,       # sport en direct : écouter par l'antenne (DAB+/FM) si la radio y est captée
     "linger_minutes": 10,       # récepteur gardé actif après l'écoute (zapping)
     "preroll_minutes": 5,       # préchargement avant une émission préférée
     "buffer_kbps": 96,          # qualité du tampon (AAC)
@@ -272,8 +273,14 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         except Exception as e:
             raise HTTPException(502, str(e))
         mine = {r["id"] for r in db.q("SELECT id FROM stations WHERE favorite=1")}
+        favs = db.q("SELECT id, name FROM stations WHERE favorite=1")
+        owned = multisource.all_urls(db)
         for r in rows:
-            r["favorite"] = r["id"] in mine
+            r["favorite"] = r["id"] in mine or r["url"] in owned
+            if not r["favorite"]:
+                twin = next((f for f in favs if multisource.same_radio(f["name"], r["name"])), None)
+                if twin:  # même radio déjà dans vos radios : le flux s'y ajoutera comme autre source
+                    r["twin"] = {"id": twin["id"], "name": twin["name"]}
         return rows
 
     # ------------------------------------------------------------ stations
@@ -288,6 +295,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         st = dict(st)
         st["buffer"] = core.tuners.status(st["id"])
         st["art"] = st.get("logo") or st.get("favicon") or None
+        st["sources"] = multisource.sources_of(st)
+        st["source_kind"] = multisource.kind_of(st.get("url"))
         cols = "title, subtitle, start, end, image, description, hosts, url"
         cur = db.one(f"SELECT {cols} FROM guide WHERE station_id=? AND start<=? AND end>? "
                      "ORDER BY start DESC LIMIT 1", (st["id"], now, now))
@@ -325,6 +334,20 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         if not st.get("url") or not st.get("name"):
             raise HTTPException(400, "nom et adresse du flux obligatoires")
         sid = st.get("id") or f"custom-{uuid.uuid4().hex[:10]}"
+        url = st["url"].strip()
+        if not db.one("SELECT 1 FROM stations WHERE id=?", (sid,)) and not st.get("separate"):
+            # une seule fiche par radio : même flux déjà connu, ou même radio sous un autre nom de flux
+            owner = multisource.all_urls(db).get(url)
+            twin = db.one("SELECT * FROM stations WHERE id=?", (owner,)) if owner else \
+                multisource.find_twin(db, st["name"], favorites_only=True)
+            if twin:
+                multisource.add_source(db, twin["id"], {"url": url, "codec": st.get("codec"), "bitrate": st.get("bitrate"),
+                                                        "origin": st.get("origin") or ("clé" if multisource.kind_of(url) != "web" else "annuaire")})
+                if st.get("favorite", True):
+                    db.x("UPDATE stations SET favorite=1 WHERE id=?", (twin["id"],))
+                out = enrich(station_or_404(twin["id"]))
+                out["merged"] = True
+                return out
         rf = sources.guess_radiofrance(st["name"])
         web = None if rf else webgrids.guess(st["name"])
         myt = None if rf or web else mytuner.guess(st["name"])
@@ -332,7 +355,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         db.x("""INSERT INTO stations(id,name,url,homepage,favicon,country,tags,codec,bitrate,favorite,position,
                 guide_provider,guide_ref,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET favorite=MAX(favorite, excluded.favorite), url=excluded.url""",
-             (sid, st["name"].strip(), st["url"].strip(), st.get("homepage"), st.get("favicon"), st.get("country"),
+             (sid, st["name"].strip(), url, st.get("homepage"), st.get("favicon"), st.get("country"),
               st.get("tags"), st.get("codec"), st.get("bitrate") or 0, 1 if st.get("favorite", True) else 0, pos,
               "radiofrance" if rf else "web" if web else "mytuner" if myt else None, rf or web or myt, time.time()))
         if not sid.startswith(("custom-", "dab-", "fm-")):
@@ -685,10 +708,15 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
 
     def radio_found() -> list[dict]:
         """Radios trouvées par la clé (DAB+ puis FM), marquées « added » si déjà dans Onderra."""
-        mine = {r["url"] for r in db.q("SELECT url FROM stations WHERE url LIKE 'dab://%' OR url LIKE 'fm://%'")}
+        mine = multisource.all_urls(db)
         out = [{**f, "kind": "dab", "added": f["url"] in mine} for f in dab.scan_state["found"]]
         out += [{**f, "kind": "fm", "added": f["url"] in mine, "channel": "FM", "sid": f"{f['freq']:.1f}",
                  "name": f["name"] or f"FM {f['freq']:.1f}", "ensemble": f"{f['freq']:.1f} MHz"} for f in sdr.fm_scan_state["found"]]
+        for f in out:
+            if not f["added"]:
+                twin = multisource.find_twin(db, f["name"], favorites_only=True)
+                if twin:
+                    f["twin"] = twin["name"]
         return out
 
     @app.get("/api/dab/scan")
@@ -717,14 +745,99 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def radio_add_found(request: Request, body: dict = Body(default={})):
         """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
         kind = body.get("kind")
-        added = []
+        added, linked = [], []
         for f in radio_found():
             if f["added"] or (kind and f["kind"] != kind):
                 continue
             sid = f"dab-{f['channel']}-{f['sid'].replace('0x', '')}" if f["kind"] == "dab" else f"fm-{f['sid'].replace('.', '-')}"
-            add_station({"id": sid, "name": f["name"], "url": f["url"], "tags": f["kind"], "country": "FR"})
+            twin = multisource.find_twin(db, f["name"], favorites_only=True)
+            if twin:  # la radio existe déjà (internet ou autre bouquet) : on lui ajoute la source antenne
+                multisource.add_source(db, twin["id"], {"url": f["url"], "origin": "clé"})
+                linked.append(f"{f['name']} → {twin['name']}")
+                continue
+            add_station({"id": sid, "name": f["name"], "url": f["url"], "tags": f["kind"], "country": "FR", "separate": True})
             added.append(f["name"])
-        return {"added": added}
+        return {"added": added, "linked": linked}
+
+    # ------------------------------------------------------------ sources d'une radio
+    @app.get("/api/stations/{sid}/sources")
+    def station_sources(sid: str, suggest: bool = False):
+        st = station_or_404(sid)
+        out = {"sources": multisource.sources_of(st), "status": core.tuners.status(sid), "suggestions": [], "error": None}
+        if suggest:
+            have = multisource.all_urls(db)
+            for f in radio_found():  # trouvées par la clé
+                if f["url"] not in have and multisource.same_radio(f["name"], st["name"]):
+                    out["suggestions"].append({"url": f["url"], "label": multisource.label_of(f), "kind": f["kind"],
+                                               "name": f["name"], "origin": "clé"})
+            try:  # autres flux internet de l'annuaire
+                for r in sources.directory_search(st["name"], limit=40):
+                    if r["url"] not in have and multisource.same_radio(r["name"], st["name"]):
+                        out["suggestions"].append({"url": r["url"], "kind": "web", "name": r["name"], "codec": r["codec"],
+                                                   "bitrate": r["bitrate"], "label": multisource.label_of(r), "origin": "annuaire"})
+            except Exception as e:
+                out["error"] = str(e)
+        return out
+
+    @app.post("/api/stations/{sid}/sources")
+    def station_source_add(sid: str, src: dict = Body(...)):
+        station_or_404(sid)
+        url = (src.get("url") or "").strip()
+        if not url.startswith(("http://", "https://", "dab://", "fm://")):
+            raise HTTPException(400, "adresse de flux invalide")
+        owner = multisource.all_urls(db).get(url)
+        if owner and owner != sid:
+            raise HTTPException(409, "ce flux appartient déjà à une autre radio : utilisez « Rassembler »")
+        multisource.add_source(db, sid, {"url": url, "codec": src.get("codec"), "bitrate": src.get("bitrate"),
+                                         "label": src.get("label"), "origin": src.get("origin") or "à la main"})
+        if src.get("use"):
+            db.x("UPDATE stations SET url=? WHERE id=?", (url, sid))
+        return station_sources(sid)
+
+    @app.put("/api/stations/{sid}/source")
+    def station_source_use(sid: str, body: dict = Body(...)):
+        st = station_or_404(sid)
+        url = body.get("url")
+        if url not in {s["url"] for s in multisource.sources_of(st)}:
+            raise HTTPException(400, "source inconnue pour cette radio")
+        lst = multisource.sources_of(st)  # garde l'ancienne source dans la liste
+        db.x("UPDATE stations SET url=?, sources=? WHERE id=?", (url, multisource.dump(lst), sid))
+        core.tuners.fallback.pop(sid, None)
+        core.tuners.notes.pop(sid, None)
+        return enrich(station_or_404(sid))
+
+    @app.delete("/api/stations/{sid}/sources")
+    def station_source_del(sid: str, url: str):
+        st = station_or_404(sid)
+        lst = [s for s in multisource.sources_of(st) if s["url"] != url]
+        if not lst:
+            raise HTTPException(400, "il faut garder au moins une source")
+        new_url = st["url"] if st["url"] != url else lst[0]["url"]
+        db.x("UPDATE stations SET url=?, sources=? WHERE id=?", (new_url, multisource.dump(lst), sid))
+        return station_sources(sid)
+
+    @app.post("/api/stations/{sid}/merge")
+    def station_merge(sid: str, body: dict = Body(...)):
+        other = body.get("other")
+        station_or_404(sid)
+        station_or_404(other)
+        if other == sid:
+            raise HTTPException(400, "même radio")
+        if db.one("SELECT 1 FROM recordings WHERE station_id=? AND status IN ('recording','exporting')", (other,)):
+            raise HTTPException(409, "un enregistrement de cette radio est en cours : réessayez après")
+        with core.tuners.lock:
+            t = core.tuners.tuners.pop(other, None)
+            if t:
+                t.stop()
+            core.tuners.wants.pop(other, None)
+            multisource.merge(db, sid, other)
+        shutil.rmtree(core.buffer_dir / other, ignore_errors=True)
+        return enrich(station_or_404(sid))
+
+    @app.get("/api/stations-duplicates")
+    def station_duplicates():
+        return [[{"id": s["id"], "name": s["name"], "kind": multisource.kind_of(s["url"])} for s in g]
+                for g in multisource.duplicates(db)]
 
     # ------------------------------------------------------------ enregistrements
     @app.get("/api/recordings")
