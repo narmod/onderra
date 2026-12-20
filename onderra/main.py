@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import multisource, myradio, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
+from . import multisource, myradio, poddl, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -44,6 +44,8 @@ DEFAULTS = {
     "skin": "studio",
     "ha_url": "",               # Home Assistant, pour Music Assistant (ex. http://192.168.3.3:8123)
     "ha_token": "",             # jeton longue durée créé dans le profil HA
+    "podcastindex_key": "",     # Podcast Index (facultatif, gratuit sur api.podcastindex.org)
+    "podcastindex_secret": "",
     "dab_url": "integre",       # récepteur DAB+ : « integre » (welle-cli lancé par Onderra) ou adresse d'un welle-cli externe
 }
 
@@ -59,6 +61,7 @@ class App:
         self.buffer_dir = Path(os.environ.get("BUFFER_DIR") or data / "buffer")
         self.tuners = TunerManager(self.db, self.buffer_dir, self.settings)
         self.recorder = Recorder(self.db, self.tuners, data / "recordings", self.settings)
+        self.poddl = poddl.Downloader(self.db, data / "podcasts")
         self._stop = threading.Event()
         self.slides: dict[str, tuple[str, bytes, str]] = {}   # diaporama DAB+ : station → (empreinte, image, type)
 
@@ -91,6 +94,11 @@ class App:
                           (mytuner.guess(st["name"]), st["id"]))
         self.tuners.start()
         self.recorder.start()
+        self.poddl.start()
+        # reprendre les téléchargements interrompus par un redémarrage
+        for e in self.db.q("SELECT podcast_id, guid FROM episodes WHERE dl IN ('queued','downloading')"):
+            self.db.x("UPDATE episodes SET dl=NULL WHERE podcast_id=? AND guid=?", (e["podcast_id"], e["guid"]))
+            self.poddl.enqueue(e["podcast_id"], e["guid"])
         threading.Thread(target=self._background, name="background", daemon=True).start()
 
     def fetch_slide(self, sid: str, service: str) -> str | None:
@@ -142,6 +150,7 @@ class App:
                     last_pod = now
                     for p in self.db.q("SELECT id FROM podcasts"):
                         sources.refresh_podcast(self.db, p["id"])
+                    self.poddl.auto()
                 # Radio France : émission précédente / en cours / suivante, sans clé (toutes les 60 s)
                 for st in self.db.q("SELECT id, guide_ref FROM stations WHERE guide_provider='radiofrance' "
                                     "AND guide_ref IS NOT NULL AND favorite=1"):
@@ -243,6 +252,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def state():
         s = dict(core.settings())
         s["radiofrance_token"] = bool(s.get("radiofrance_token"))
+        s["podcastindex_secret"] = bool(s.get("podcastindex_secret"))
         s["ha_token"] = bool(s.get("ha_token"))
         return {"name": APP_NAME, "version": __version__, "settings": s, "admin_password": bool(db.get("admin_pw")),
                 "feed_token": db.get("feed_token"), "time": time.time()}
@@ -250,11 +260,12 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.put("/api/settings")
     def put_settings(request: Request, patch: dict = Body(...)):
         require_admin(request)
-        for secret in ("radiofrance_token", "ha_token"):
+        for secret in ("radiofrance_token", "ha_token", "podcastindex_secret"):
             if patch.get(secret) is True:
                 patch.pop(secret)
         s = dict(core.save_settings(patch))
         s["radiofrance_token"] = bool(s.get("radiofrance_token"))
+        s["podcastindex_secret"] = bool(s.get("podcastindex_secret"))
         s["ha_token"] = bool(s.get("ha_token"))
         return s
 
@@ -263,7 +274,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         def size(p: Path) -> int:
             return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
         du = shutil.disk_usage(core.data)
-        return {"buffer": size(core.buffer_dir), "buffer_in_ram": core.buffer_dir != core.data / "buffer", "recordings": size(core.data / "recordings"),
+        return {"podcasts": core.poddl.size(), "buffer": size(core.buffer_dir), "buffer_in_ram": core.buffer_dir != core.data / "buffer", "recordings": size(core.data / "recordings"),
                 "free": du.free, "total": du.total}
 
     # ------------------------------------------------------------ annuaire
@@ -970,26 +981,69 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.get("/api/podcasts/search")
     def pod_search(q: str):
         try:
-            return sources.podcast_search(q)
+            return sources.podcast_search(q, core.settings())
         except Exception as e:
             raise HTTPException(502, str(e))
+
+    @app.get("/api/podcasts/top")
+    def pod_top(genre: str = ""):
+        try:
+            rows = sources.podcast_top(genre)
+        except Exception as e:
+            raise HTTPException(502, f"classement Apple injoignable : {e}")
+        mine = {r["feed_url"] for r in db.q("SELECT feed_url FROM podcasts")}
+        return {"genres": sources.PODCAST_GENRES, "items": [{**r, "subscribed": r.get("feed_url") in mine} for r in rows]}
 
     @app.post("/api/podcasts")
     def add_podcast(p: dict = Body(...)):
         url = (p.get("feed_url") or "").strip()
+        if not url and p.get("title"):  # Apple ne donne pas le flux (Radio France…) : on le retrouve ailleurs
+            url = sources.find_feed(p["title"], p.get("itunes_id"), core.settings()) or ""
+            if not url:
+                raise HTTPException(404, "flux RSS introuvable pour ce podcast (Apple ne le publie pas). Collez l'adresse du flux si vous l'avez.")
         if not url.startswith("http"):
             raise HTTPException(400, "adresse de flux RSS invalide")
         db.x("INSERT OR IGNORE INTO podcasts(feed_url, title, image) VALUES(?,?,?)",
              (url, p.get("title"), p.get("image")))
         pid = db.one("SELECT id FROM podcasts WHERE feed_url=?", (url,))["id"]
         n = sources.refresh_podcast(db, pid)
+        if p.get("auto_dl"):
+            db.x("UPDATE podcasts SET auto_dl=? WHERE id=?", (int(p["auto_dl"]), pid))
+            core.poddl.auto()
         row = db.one("SELECT * FROM podcasts WHERE id=?", (pid,))
         if n == 0 and row.get("error"):
             raise HTTPException(502, f"flux illisible : {row['error']}")
         return row
 
+    @app.patch("/api/podcasts/{pid}")
+    def patch_podcast(pid: int, body: dict = Body(...)):
+        if "auto_dl" in body:
+            db.x("UPDATE podcasts SET auto_dl=? WHERE id=?", (max(0, min(50, int(body["auto_dl"] or 0))), pid))
+            core.poddl.auto()
+        return db.one("SELECT * FROM podcasts WHERE id=?", (pid,))
+
+    @app.post("/api/podcasts/{pid}/download")
+    def pod_download(pid: int, body: dict = Body(...)):
+        core.poddl.enqueue(pid, body["guid"])
+        return db.one("SELECT guid, dl, local_file FROM episodes WHERE podcast_id=? AND guid=?", (pid, body["guid"]))
+
+    @app.delete("/api/podcasts/{pid}/download")
+    def pod_download_del(pid: int, guid: str):
+        core.poddl.remove(pid, guid)
+        return {"ok": True}
+
+    @app.get("/api/podcasts/{pid}/audio")
+    def pod_audio(pid: int, guid: str):
+        e = db.one("SELECT local_file, title FROM episodes WHERE podcast_id=? AND guid=? AND dl='done'", (pid, guid))
+        if not e or not e["local_file"]:
+            raise HTTPException(404)
+        f = core.poddl.root / e["local_file"]
+        return FileResponse(f, media_type="audio/mp4" if f.suffix in (".m4a", ".aac") else "audio/mpeg")
+
     @app.delete("/api/podcasts/{pid}")
     def del_podcast(pid: int):
+        for e in db.q("SELECT guid FROM episodes WHERE podcast_id=? AND local_file IS NOT NULL", (pid,)):
+            core.poddl.remove(pid, e["guid"])
         db.x("DELETE FROM episodes WHERE podcast_id=?", (pid,))
         db.x("DELETE FROM podcasts WHERE id=?", (pid,))
         return {"ok": True}

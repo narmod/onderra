@@ -82,14 +82,152 @@ def directory_click(uuid: str) -> None:
 
 
 # ---------------------------------------------------------------- podcasts
-def podcast_search(q: str) -> list[dict]:
+def _norm_title(t: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "", t)
+
+
+def _podcastindex_headers(settings: dict) -> dict | None:
+    key, secret = settings.get("podcastindex_key"), settings.get("podcastindex_secret")
+    if not key or not secret:
+        return None
+    import hashlib
+    now = str(int(time.time()))
+    return {"X-Auth-Key": key, "X-Auth-Date": now, "User-Agent": "Onderra/1.0",
+            "Authorization": hashlib.sha1((key + secret + now).encode()).hexdigest()}
+
+
+def podcastindex_search(q: str, settings: dict) -> list[dict]:
+    h = _podcastindex_headers(settings)
+    if not h:
+        return []
     with client() as c:
-        r = c.get("https://itunes.apple.com/search",
-                  params={"media": "podcast", "term": q, "limit": 30, "country": "FR"})
+        r = c.get("https://api.podcastindex.org/api/1.0/search/byterm", params={"q": q, "max": 60}, headers=h)
         r.raise_for_status()
-        return [{"title": x.get("collectionName"), "author": x.get("artistName"),
-                 "image": x.get("artworkUrl600") or x.get("artworkUrl100"),
-                 "feed_url": x.get("feedUrl")} for x in r.json().get("results", []) if x.get("feedUrl")]
+    return [{"title": x.get("title"), "author": x.get("author"), "image": x.get("artwork") or x.get("image"),
+             "feed_url": x.get("url"), "itunes_id": str(x.get("itunesId") or ""), "source": "Podcast Index"}
+            for x in r.json().get("feeds", []) if x.get("url")]
+
+
+def podcastindex_by_itunes(itunes_id: str, settings: dict) -> str | None:
+    h = _podcastindex_headers(settings)
+    if not h:
+        return None
+    with client() as c:
+        r = c.get("https://api.podcastindex.org/api/1.0/podcasts/byitunesid", params={"id": itunes_id}, headers=h)
+    if r.status_code != 200:
+        return None
+    return ((r.json() or {}).get("feed") or {}).get("url") or None
+
+
+def fyyd_search(q: str) -> list[dict]:
+    """Annuaire libre fyyd (sans clé) : retrouve beaucoup de flux absents d'Apple, dont Radio France."""
+    with client() as c:
+        r = c.get("https://api.fyyd.de/0.2/search/podcast", params={"title": q, "count": 50})
+        r.raise_for_status()
+    return [{"title": x.get("title"), "author": x.get("author"), "image": x.get("imgURL") or x.get("layoutImageURL"),
+             "feed_url": x.get("xmlURL"), "source": "fyyd"} for x in (r.json().get("data") or []) if x.get("xmlURL")]
+
+
+def find_feed(title: str, itunes_id: str | None, settings: dict) -> str | None:
+    """Flux RSS d'un podcast qu'Apple liste sans adresse de flux (cas de Radio France)."""
+    if itunes_id:
+        try:
+            u = podcastindex_by_itunes(itunes_id, settings)
+            if u:
+                return u
+        except Exception:
+            pass
+    try:
+        want = _norm_title(title)
+        for x in fyyd_search(title):
+            if _norm_title(x["title"]) == want:
+                return x["feed_url"]
+    except Exception:
+        pass
+    return None
+
+
+def podcast_search(q: str, settings: dict | None = None) -> list[dict]:
+    """Recherche fusionnée : Apple Podcasts, fyyd, Podcast Index (si clé) ; sans doublon, flux retrouvé si Apple n'en donne pas."""
+    settings = settings or {}
+    out: list[dict] = []
+    errors = []
+    try:
+        with client() as c:
+            r = c.get("https://itunes.apple.com/search", params={"media": "podcast", "term": q, "limit": 200, "country": "FR"})
+            r.raise_for_status()
+        apple = r.json().get("results", [])
+    except Exception as e:
+        apple, errors = [], [f"Apple : {e}"]
+    others: list[dict] = []
+    for fn in (lambda: fyyd_search(q), lambda: podcastindex_search(q, settings)):
+        try:
+            others += fn()
+        except Exception as e:
+            errors.append(str(e)[:80])
+    by_title = {}
+    for x in others:
+        by_title.setdefault(_norm_title(x["title"]), x)
+    seen = set()
+    for x in apple:
+        title = x.get("collectionName") or ""
+        feed = x.get("feedUrl") or (by_title.get(_norm_title(title)) or {}).get("feed_url")
+        item = {"title": title, "author": x.get("artistName"), "image": x.get("artworkUrl600") or x.get("artworkUrl100"),
+                "feed_url": feed, "itunes_id": str(x.get("collectionId") or ""), "source": "Apple"}
+        out.append(item)
+        seen.add(_norm_title(title))
+    for x in others:
+        k = _norm_title(x["title"])
+        if k not in seen:
+            seen.add(k)
+            out.append(x)
+    if not out and errors:
+        raise RuntimeError("; ".join(errors))
+    return out
+
+
+# grandes catégories d'Apple Podcasts (classements France)
+PODCAST_GENRES = [("", "Tout"), ("1489", "Actualités"), ("1324", "Société"), ("1303", "Humour"), ("1487", "Histoire"),
+                  ("1533", "Sciences"), ("1301", "Arts & culture"), ("1488", "Faits divers"), ("1545", "Sport"),
+                  ("1310", "Musique"), ("1483", "Fiction"), ("1304", "Éducation"), ("1321", "Économie"),
+                  ("1512", "Santé"), ("1318", "Technologie"), ("1305", "Enfants")]
+_TOP_CACHE: dict[str, tuple[float, list]] = {}
+
+
+def podcast_top(genre: str = "", limit: int = 50) -> list[dict]:
+    """Classement des podcasts les plus écoutés en France (Apple Podcasts), avec leur flux RSS."""
+    genre = genre if genre.isdigit() else ""
+    hit = _TOP_CACHE.get(genre)
+    if hit and time.time() - hit[0] < 6 * 3600:
+        return hit[1]
+    url = f"https://itunes.apple.com/fr/rss/toppodcasts/limit={limit}" + (f"/genre={genre}" if genre else "") + "/json"
+    with client() as c:
+        r = c.get(url)
+        r.raise_for_status()
+        entries = (r.json().get("feed") or {}).get("entry") or []
+        if isinstance(entries, dict):
+            entries = [entries]
+        ids = [((e.get("id") or {}).get("attributes") or {}).get("im:id") for e in entries]
+        ids = [i for i in ids if i]
+        feeds = {}
+        for k in range(0, len(ids), 50):
+            lr = c.get("https://itunes.apple.com/lookup", params={"id": ",".join(ids[k:k + 50]), "entity": "podcast", "country": "FR"})
+            if lr.status_code == 200:
+                for x in lr.json().get("results", []):
+                    feeds[str(x.get("collectionId"))] = x
+    out = []
+    for rank, i in enumerate(ids, 1):
+        x = feeds.get(i)
+        e = next((e for e in entries if ((e.get("id") or {}).get("attributes") or {}).get("im:id") == i), {})
+        title = (x or {}).get("collectionName") or (e.get("im:name") or {}).get("label")
+        imgs = e.get("im:image") or []
+        out.append({"rank": rank, "title": title, "author": (x or {}).get("artistName") or (e.get("im:artist") or {}).get("label"),
+                    "image": (x or {}).get("artworkUrl600") or (imgs[-1].get("label") if imgs else None),
+                    "feed_url": (x or {}).get("feedUrl"), "itunes_id": i, "genre": (x or {}).get("primaryGenreName")})
+    _TOP_CACHE[genre] = (time.time(), out)
+    return out
 
 
 def _ts(entry, *keys) -> float | None:
@@ -141,8 +279,11 @@ def refresh_podcast(db: DB, pid: int) -> int:
         eimg = (e.get("image") or {}).get("href") if isinstance(e.get("image"), dict) else None
         rows.append((pid, guid, e.get("title"), _ts(e, "published_parsed", "updated_parsed"), audio,
                      _duration(e.get("itunes_duration")), strip_html(e.get("summary") or "")[:1500], eimg))
-    db.many("INSERT OR REPLACE INTO episodes(podcast_id,guid,title,published,audio_url,duration,description,image) "
-            "VALUES(?,?,?,?,?,?,?,?)", rows)
+    # mise à jour sans perdre les épisodes téléchargés (local_file, dl)
+    db.many("INSERT INTO episodes(podcast_id,guid,title,published,audio_url,duration,description,image) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(podcast_id,guid) DO UPDATE SET title=excluded.title, "
+            "published=excluded.published, audio_url=excluded.audio_url, duration=excluded.duration, "
+            "description=excluded.description, image=excluded.image", rows)
     return len(rows)
 
 

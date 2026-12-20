@@ -1393,17 +1393,57 @@ views.podcasts = async (v) => {
       <div class="grid">${pods.map((p) => `<a class="st" href="#/podcast/${p.id}">${p.image ? `<div class="logo" style="background-image:url('${esc(p.image)}');width:100%;height:auto;aspect-ratio:1;border-radius:14px"></div>` : logo({ name: p.title })}
         <div><div class="name">${esc(p.title || p.feed_url)}</div><div class="show">${esc(p.author || "")}</div></div></a>`).join("")}</div></section>` : ""}
     ${latest.length ? `<section class="section"><div class="section-head"><h2>Nouveaux épisodes</h2></div><div class="list">${latest.map(episodeRow).join("")}</div></section>`
-      : `<div class="empty"><b>Vos podcasts</b>Cherchez un podcast ci-dessus pour vous abonner. Les épisodes s'écoutent ici, avec reprise là où vous vous êtes arrêté.</div>`}`;
+      : `<div class="empty"><b>Vos podcasts</b>Cherchez un podcast ci-dessus ou piochez dans les classements ci-dessous. Les épisodes s'écoutent ici, avec reprise, et peuvent être téléchargés sur le serveur.</div>`}
+    <section class="section"><div class="section-head"><h2>Découvrir</h2><span class="muted" style="font-size:12px">Classements Apple Podcasts France</span></div><div id="pod-top"></div></section>`;
   bindPodcastSearch(v);
+  podTop($("#pod-top", v));
 };
 function episodeRow(e) {
   const pr = e.progress;
   const pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
   const img = e.image || e.podcast_image;
-  return `<button class="item" data-episode='${esc(JSON.stringify({ url: e.audio_url, title: e.title, sub: e.podcast_title || "", art: img, key: `ep:${e.podcast_id}:${e.guid}`, position: pr ? pr.position : 0, duration: e.duration || (pr && pr.duration) }))}'>
+  const local = e.dl === "done";
+  const url = local ? `api/podcasts/${e.podcast_id}/audio?guid=${encodeURIComponent(e.guid)}` : e.audio_url;
+  const dlState = local ? "téléchargé" : e.dl === "queued" ? "en attente" : e.dl === "downloading" ? "téléchargement…" : (e.dl || "").startsWith("error") ? "⚠ échec" : "";
+  return `<div class="item"><button class="txt" style="text-align:left;display:flex;gap:12px;align-items:center;min-width:0;flex:1;background:none;border:0;color:inherit;padding:0" data-episode='${esc(JSON.stringify({ url, title: e.title, sub: e.podcast_title || "", art: img, key: `ep:${e.podcast_id}:${e.guid}`, position: pr ? pr.position : 0, duration: e.duration || (pr && pr.duration) }))}'>
     ${img ? `<div class="thumb" style="background-image:url('${esc(img)}')"></div>` : `<div class="thumb">${ICON.play}</div>`}
-    <div class="txt"><b>${pr && pr.done ? "✓ " : ""}${esc(e.title)}</b><small>${esc([e.podcast_title, e.published && new Date(e.published * 1000).toLocaleDateString("fr-FR", { day: "numeric", month: "short" }), e.duration && human(e.duration)].filter(Boolean).join(" · "))}</small>
-    ${pct && !pr.done ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</div></button>`;
+    <span style="min-width:0;display:block"><b style="display:block">${pr && pr.done ? "✓ " : ""}${esc(e.title)}</b><small class="muted">${esc([e.podcast_title, e.published && new Date(e.published * 1000).toLocaleDateString("fr-FR", { day: "numeric", month: "short" }), e.duration && human(e.duration), dlState].filter(Boolean).join(" · "))}</small>
+    ${pct && !pr.done ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</span></button>
+    <div class="acts">${local ? `<button data-epdl-del='${esc(JSON.stringify([e.podcast_id, e.guid]))}' aria-label="Effacer le fichier téléchargé" class="on">${ICON.trash}</button>`
+      : e.dl === "queued" || e.dl === "downloading" ? "" : `<button data-epdl='${esc(JSON.stringify([e.podcast_id, e.guid]))}' aria-label="Télécharger sur le serveur">${ICON.dl}</button>`}</div></div>`;
+}
+async function addToMyRadio(item, label) {
+  let radios = await api("myradio");
+  if (!radios.length) radios = [{ name: "Ma radio", skip_heard: true, items: [] }];
+  const r = radios[0];
+  if (!r.items.some((x) => JSON.stringify(x) === JSON.stringify(item))) r.items.push(item);
+  await api("myradio", { method: "PUT", body: radios.map(({ queue, ...x }) => x) });
+  toast(`${label} ajouté à « ${r.name} »`);
+}
+const PODTOP = { genre: "" };
+async function podTop(box) {
+  box.innerHTML = '<div class="spinner"></div>';
+  let r;
+  try { r = await api("podcasts/top?genre=" + PODTOP.genre); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  PODTOP.items = r.items;
+  box.innerHTML = `<div class="chips">${r.genres.map(([g, n]) => `<button class="chip ${PODTOP.genre === g ? "on" : ""}" data-podgenre="${g}">${esc(n)}</button>`).join("")}</div>
+    <div class="list pod-top">${r.items.map((x, i) => `<div class="item"><div class="thumb" style="background-image:url('${esc(x.image || "")}')"></div>
+      <div class="txt"><b>${x.rank}. ${esc(x.title || "")}</b><small>${esc([x.author, x.genre].filter(Boolean).join(" · "))}</small></div>
+      <div class="acts">${x.subscribed ? '<span class="muted" style="font-size:12px">abonné</span>' : `<button data-podtop="${i}" aria-label="S'abonner">${ICON.plus}</button>`}
+      <button data-podtopradio="${i}" aria-label="Ajouter à Ma radio" title="Ajouter à Ma radio">📻</button></div></div>`).join("") || '<div class="empty">Classement vide.</div>'}</div>`;
+  box.onclick = async (e) => {
+    let b;
+    if ((b = e.target.closest("[data-podgenre]"))) { PODTOP.genre = b.dataset.podgenre; return podTop(box); }
+    if ((b = e.target.closest("[data-podtop], [data-podtopradio]"))) {
+      const x = PODTOP.items[+(b.dataset.podtop ?? b.dataset.podtopradio)]; const html = b.innerHTML;
+      b.innerHTML = '<div class="spinner" style="margin:0;width:16px;height:16px"></div>';
+      try {
+        const p = await api("podcasts", { method: "POST", body: { feed_url: x.feed_url, title: x.title, image: x.image, itunes_id: x.itunes_id } });
+        if (b.dataset.podtopradio != null) { await addToMyRadio({ type: "podcast", podcast_id: p.id }, `« ${p.title} »`); b.innerHTML = html; }
+        else location.hash = "#/podcast/" + p.id;
+      } catch (err) { toast(err.message); b.innerHTML = html; }
+    }
+  };
 }
 function bindPodcastSearch(v) {
   const input = $("input", v), box = $("#pod-results", v);
@@ -1414,7 +1454,7 @@ function bindPodcastSearch(v) {
     try {
       const res = await api("podcasts/search?q=" + encodeURIComponent(q));
       box.innerHTML = res.length ? `<div class="list" style="margin-bottom:24px">${res.map((r, i) => `<div class="item"><div class="thumb" style="background-image:url('${esc(r.image)}')"></div>
-        <div class="txt"><b>${esc(r.title)}</b><small>${esc(r.author || "")}</small></div><div class="acts"><button data-podadd="${i}" aria-label="S'abonner">${ICON.plus}</button></div></div>`).join("")}</div>` : '<div class="empty">Aucun résultat.</div>';
+        <div class="txt"><b>${esc(r.title)}</b><small>${esc([r.author, r.source, r.feed_url ? "" : "flux à retrouver"].filter(Boolean).join(" · "))}</small></div><div class="acts"><button data-podadd="${i}" aria-label="S'abonner">${ICON.plus}</button></div></div>`).join("")}</div>` : '<div class="empty">Aucun résultat.</div>';
       box.onclick = async (e) => {
         const b = e.target.closest("[data-podadd]"); if (!b) return;
         b.innerHTML = '<div class="spinner" style="margin:0;width:16px;height:16px"></div>';
@@ -1431,9 +1471,12 @@ views.podcast = async (v, id) => {
   eps.forEach((e) => { e.podcast_title = p.title; e.podcast_image = p.image; });
   v.innerHTML = `<div class="hero">${p.image ? `<div class="logo" style="background-image:url('${esc(p.image)}')"></div>` : logo({ name: p.title })}
     <div style="min-width:0"><div class="k">Podcast</div><h3>${esc(p.title)}</h3><p>${esc(p.author || "")}</p>
-    <div class="row"><button class="btn ghost small" data-podrefresh="${p.id}">Actualiser</button><button class="btn ghost small" data-poddel="${p.id}">Se désabonner</button></div></div></div>
+    <div class="row" style="flex-wrap:wrap;gap:6px"><button class="btn ghost small" data-podrefresh="${p.id}">Actualiser</button><button class="btn ghost small" data-podradio="${p.id}">📻 Ajouter à Ma radio</button><button class="btn ghost small" data-poddel="${p.id}">Se désabonner</button></div>
+    <div class="row" style="margin-top:8px;gap:8px;align-items:center"><span class="muted" style="font-size:13px">Garder téléchargés sur le serveur :</span><select data-podauto="${p.id}">${[0, 1, 3, 5, 10, 20].map((n) => `<option value="${n}" ${+(p.auto_dl || 0) === n ? "selected" : ""}>${n ? `les ${n} derniers` : "aucun (écoute en ligne)"}</option>`).join("")}</select></div></div></div>
     ${p.description ? `<p class="muted" style="margin:-8px 2px 20px;font-size:14px">${esc(p.description)}</p>` : ""}
     <div class="list">${eps.map(episodeRow).join("") || '<div class="empty">Aucun épisode.</div>'}</div>`;
+  const sel = $("[data-podauto]", v);
+  if (sel) sel.addEventListener("change", async () => { await api(`podcasts/${p.id}`, { method: "PATCH", body: { auto_dl: +sel.value } }); toast(+sel.value ? `Les ${sel.value} derniers épisodes seront gardés sur le serveur` : "Téléchargement automatique arrêté"); setTimeout(route, 2000); });
 };
 
 // ---- mes émissions (enregistrements + émissions préférées)
@@ -1479,7 +1522,7 @@ views.library = async (v) => {
       <p class="muted" style="margin:0 2px 12px;font-size:14px">Vos enregistrements forment un podcast privé : abonnez-vous une fois dans Apple Podcasts, ils se téléchargent tout seuls sur le Wi-Fi de la maison.</p>
       <div class="code">${esc(feed)}</div>
       <div class="row" style="margin-top:10px"><a class="btn small" href="${esc(feed.replace(/^https?:/, "podcast:"))}">Ouvrir dans Podcasts</a><button class="btn ghost small" data-copy="${esc(feed)}">Copier le lien</button></div></section>
-    ${storage ? `<p class="muted" style="font-size:13px">Espace utilisé : enregistrements ${bytes(storage.recordings)}, tampon ${bytes(storage.buffer)}, libre ${bytes(storage.free)}.</p>` : ""}`;
+    ${storage ? `<p class="muted" style="font-size:13px">Espace utilisé : enregistrements ${bytes(storage.recordings)}, podcasts téléchargés ${bytes(storage.podcasts || 0)}, tampon ${bytes(storage.buffer)}, libre ${bytes(storage.free)}.</p>` : ""}`;
 };
 
 // ---- Ma radio
@@ -1621,6 +1664,9 @@ async function openSettings(skinsOnly = false) {
     <label class="switch"><span><b>Sport en direct par l'antenne</b><br><small class="muted">Pendant un match (repéré dans la grille), l'écoute passe en DAB+ ou FM quand la radio y est captée : quelques secondes de retard au lieu de 20 à 60 s. Les enregistrements restent sur internet.</small></span><input type="checkbox" name="sport_on_air" ${s.sport_on_air !== false ? "checked" : ""}></label>
     <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
       <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
+    <div class="field"><label>Podcast Index (facultatif : bibliothèque de podcasts en plus d'Apple et fyyd)</label>
+      <div class="row"><input name="podcastindex_key" value="${esc(s.podcastindex_key || "")}" placeholder="API Key" autocomplete="off" style="flex:1"><input name="podcastindex_secret" type="password" placeholder="${s.podcastindex_secret ? "Secret enregistré" : "API Secret"}" autocomplete="off" style="flex:1"></div>
+      <div class="hint">Gratuit sur <a href="https://api.podcastindex.org" target="_blank" rel="noopener" style="color:var(--accent)">api.podcastindex.org</a>.</div></div>
     <div class="field"><label>Home Assistant (pour « Écouter sur… » avec Music Assistant)</label>
       <input name="ha_url" value="${esc(s.ha_url || "")}" placeholder="http://192.168.3.3:8123" inputmode="url">
       <input name="ha_token" type="password" style="margin-top:8px" placeholder="${s.ha_token ? "Jeton enregistré — coller pour remplacer" : "Jeton d'accès longue durée"}" autocomplete="off">
@@ -1638,6 +1684,8 @@ async function openSettings(skinsOnly = false) {
     body.base_url = card.querySelector("[name=base_url]").value.trim();
     body.ha_url = card.querySelector("[name=ha_url]").value.trim();
     const hat = card.querySelector("[name=ha_token]").value.trim(); if (hat) body.ha_token = hat;
+    body.podcastindex_key = card.querySelector("[name=podcastindex_key]").value.trim();
+    const pis = card.querySelector("[name=podcastindex_secret]").value.trim(); if (pis) body.podcastindex_secret = pis;
     const tok = card.querySelector("[name=radiofrance_token]").value.trim(); if (tok) body.radiofrance_token = tok;
     try { S.settings = await api("settings", { method: "PUT", body }); closeSheet(); toast("Réglages enregistrés"); if (tok) api("guide/refresh", { method: "POST" }).then(() => route()).catch(() => {}); }
     catch (e) { toast(e.message); }
@@ -1719,6 +1767,9 @@ function bind() {
       } catch (err) { toast(err.message); }
       return;
     }
+    if ((b = t.closest("[data-epdl]"))) { const [pid, guid] = JSON.parse(b.dataset.epdl); b.disabled = true; try { await api(`podcasts/${pid}/download`, { method: "POST", body: { guid } }); toast("Téléchargement lancé sur le serveur"); setTimeout(route, 1500); } catch (err) { toast(err.message); b.disabled = false; } return; }
+    if ((b = t.closest("[data-epdl-del]"))) { const [pid, guid] = JSON.parse(b.dataset.epdlDel); await api(`podcasts/${pid}/download?guid=${encodeURIComponent(guid)}`, { method: "DELETE" }); toast("Fichier effacé (l'épisode reste écoutable en ligne)"); route(); return; }
+    if ((b = t.closest("[data-podradio]"))) { try { await addToMyRadio({ type: "podcast", podcast_id: +b.dataset.podradio }, "Le dernier épisode"); } catch (err) { toast(err.message); } return; }
     if ((b = t.closest("[data-episode]"))) { const it = JSON.parse(b.dataset.episode); P.playFile({ kind: "episode", ...it }); openPlayer(); return; }
     if ((b = t.closest("[data-recplay]"))) { const it = JSON.parse(b.dataset.recplay); P.playFile({ kind: "rec", ...it }); openPlayer(); return; }
     if ((b = t.closest("[data-recdel]"))) { if (confirmDelete(b)) { await api("recordings/" + b.dataset.recdel, { method: "DELETE" }); route(); } return; }

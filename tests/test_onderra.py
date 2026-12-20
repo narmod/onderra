@@ -587,3 +587,34 @@ def test_myradio(client):
     q = client.get("/api/myradio").json()[0]["queue"]
     assert q[0]["key"] == f"rec:{old}"
     assert "/api/myradio/" in client.get("/stations.m3u").text
+
+
+def test_podcast_download(client, tmp_path):
+    import functools
+    import http.server
+    import threading as th
+    (tmp_path / "ep.mp3").write_bytes(b"ID3" + b"x" * 5000)
+    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h)
+    th.Thread(target=srv.serve_forever, daemon=True).start()
+    db = client.core.db
+    pid = db.x("INSERT INTO podcasts(feed_url,title) VALUES('http://f2','Pod')")
+    for i in range(3):
+        db.x("INSERT INTO episodes(podcast_id,guid,title,published,audio_url) VALUES(?,?,?,?,?)",
+             (pid, f"g{i}", f"Ép {i}", time.time() - i * 1000, f"http://127.0.0.1:{srv.server_port}/ep.mp3"))
+    client.core.poddl.download(pid, "g0")
+    e = db.one("SELECT dl, local_file FROM episodes WHERE guid='g0'")
+    assert e["dl"] == "done"
+    r = client.get(f"/api/podcasts/{pid}/audio", params={"guid": "g0"})
+    assert r.status_code == 200 and r.content.startswith(b"ID3")
+    # la mise à jour du flux ne perd pas le fichier téléchargé
+    db.many("INSERT INTO episodes(podcast_id,guid,title,published,audio_url,duration,description,image) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(podcast_id,guid) DO UPDATE SET title=excluded.title", [(pid, "g0", "Ép 0 bis", 1, "u", None, None, None)])
+    assert db.one("SELECT dl FROM episodes WHERE guid='g0'")["dl"] == "done"
+    # garder seulement le dernier : les autres sont effacés
+    client.patch(f"/api/podcasts/{pid}", json={"auto_dl": 1})
+    q = client.put("/api/myradio", json=[{"name": "R", "items": [{"type": "podcast", "podcast_id": pid}]}]).json()[0]["queue"]
+    assert q[0]["url"].startswith(f"api/podcasts/{pid}/audio")
+    client.delete(f"/api/podcasts/{pid}/download", params={"guid": "g0"})
+    assert db.one("SELECT dl FROM episodes WHERE guid='g0'")["dl"] is None
+    srv.shutdown()

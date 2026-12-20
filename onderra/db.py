@@ -100,7 +100,10 @@ MIGRATIONS = [
     ("guide", "description", "TEXT"),      # résumé de l'émission
     ("guide", "hosts", "TEXT"),            # présentateurs / producteurs
     ("stations", "sources", "TEXT"),
-    ("recordings", "via", "TEXT"),        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service
+    ("recordings", "via", "TEXT"),
+    ("podcasts", "auto_dl", "INTEGER DEFAULT 0"),   # garder les N derniers épisodes téléchargés
+    ("episodes", "local_file", "TEXT"),            # épisode téléchargé (data/podcasts/…)
+    ("episodes", "dl", "TEXT"),                    # queued | downloading | done | error: …        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service
 ]
 
 

@@ -62,7 +62,10 @@ def _rec_entry(db, r: dict) -> dict:
 def _ep_entry(db, e: dict) -> dict:
     p = _progress(db, f"ep:{e['podcast_id']}:{e['guid']}")
     pod = db.one("SELECT title, image FROM podcasts WHERE id=?", (e["podcast_id"],)) or {}
-    return {"kind": "episode", "url": e["audio_url"], "title": e["title"], "sub": pod.get("title") or "",
+    from urllib.parse import quote
+    local = e.get("dl") == "done" and e.get("local_file")
+    return {"kind": "episode", "file_pod": e["local_file"] if local else None,
+            "url": f"api/podcasts/{e['podcast_id']}/audio?guid={quote(e['guid'], safe='')}" if local else e["audio_url"], "title": e["title"], "sub": pod.get("title") or "",
             "art": e.get("image") or pod.get("image"), "key": f"ep:{e['podcast_id']}:{e['guid']}",
             "duration": e.get("duration"), "position": p["position"] if p and not p["done"] else 0,
             "heard": bool(p and p["done"])}
@@ -107,6 +110,8 @@ def stream(core, radio: dict):
             src = ["-i", f"http://127.0.0.1:{core.port}/api/stations/{e['station_id']}/stream.ts", "-t", str(e["minutes"] * 60)]
         elif e["kind"] == "rec":
             src = ["-i", str(core.data / "recordings" / e["file"])]
+        elif e.get("file_pod"):
+            src = ["-i", str(core.poddl.root / e["file_pod"])]
         else:
             src = ["-i", e["url"]]
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", *src, "-vn", "-af", "afade=t=in:d=1.5",
