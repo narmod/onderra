@@ -54,7 +54,7 @@ def station_from_rb(s: dict) -> dict:
     }
 
 
-def directory_search(q: str = "", country: str = "", tag: str = "", limit: int = 60) -> list[dict]:
+def directory_search(q: str = "", country: str = "", tag: str = "", limit: int = 150) -> list[dict]:
     params = {"limit": limit, "hidebroken": "true", "order": "clickcount", "reverse": "true"}
     if q:
         params["name"] = q

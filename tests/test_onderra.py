@@ -636,3 +636,12 @@ def test_directory_kinds(client):
     assert r and r[0]["kind"] == "dab" and r[0]["favorite"]
     assert client.get("/api/directory", params={"kind": "fm"}).json() == []
     assert client.get("/api/directory", params={"kind": "dab", "q": "zzz"}).json() == []
+
+
+def test_scan_results_persist(client):
+    from onderra import dab
+    dab.scan_state["found"] = [{"channel": "6A", "sid": "0xf2", "name": "NOVA", "url": "dab://6A/0xf2", "ensemble": "Lyon"}]
+    assert client.get("/api/directory", params={"kind": "dab"}).json()[0]["name"] == "NOVA"
+    dab.scan_state["found"] = []  # redémarrage : la mémoire est vide, la base garde la liste
+    assert client.get("/api/directory", params={"kind": "dab"}).json()[0]["name"] == "NOVA"
+    dab.scan_state["found"] = []

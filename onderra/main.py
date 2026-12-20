@@ -813,6 +813,15 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
 
     def radio_found() -> list[dict]:
         """Radios trouvées par la clé (DAB+ puis FM), marquées « added » si déjà dans Onderra."""
+        # résultats des recherches gardés en base : ils survivent aux redémarrages et mises à jour
+        for name, state in (("dab", dab.scan_state), ("fm", sdr.fm_scan_state)):
+            if state["running"]:
+                continue
+            if state["found"]:
+                if db.get(f"scan_found:{name}") != state["found"]:
+                    db.set(f"scan_found:{name}", state["found"])
+            else:
+                state["found"] = db.get(f"scan_found:{name}", [])
         mine = multisource.all_urls(db)
         out = [{**f, "kind": "dab", "added": f["url"] in mine} for f in dab.scan_state["found"]]
         out += [{**f, "kind": "fm", "added": f["url"] in mine, "channel": "FM", "sid": f"{f['freq']:.1f}",
