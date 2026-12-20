@@ -221,6 +221,32 @@ def parse_rtl_power(text: str) -> list[tuple[float, float]]:
     return sorted((f, sum(v) / len(v)) for f, v in acc.items())
 
 
+def read_rds(freq: float, seconds: int) -> tuple[str, str]:
+    """Écoute une fréquence quelques secondes et renvoie (nom RDS le plus fréquent, code PI)."""
+    if not shutil.which("redsea"):
+        return "", ""
+    cmd = f"timeout {seconds} rtl_fm -f {freq:.2f}M -M fm -l 0 -A std -p 0 -s 171k -F 9 - 2>/dev/null | redsea -r 171k 2>/dev/null"
+    try:
+        res = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=seconds + 6).stdout
+    except subprocess.TimeoutExpired as e:
+        res = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+    ENGINE.released()
+    time.sleep(ENGINE.SETTLE)
+    names, pis = [], []
+    for ln in res.splitlines():
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if (d.get("ps") or "").strip():
+            names.append(d["ps"].strip())
+        if d.get("pi"):
+            pis.append(str(d["pi"]))
+    name = max(set(names), key=names.count) if names else ""
+    pi = max(set(pis), key=pis.count) if pis else ""
+    return name, pi
+
+
 def fm_scan(stop_tuners) -> list[dict]:
     """Repère les stations FM (rtl_power) puis lit leur nom RDS quelques secondes chacune."""
     st = fm_scan_state
@@ -232,34 +258,41 @@ def fm_scan(stop_tuners) -> list[dict]:
         ENGINE.stop_dab()
         time.sleep(1)
         try:
-            out = subprocess.run(["rtl_power", "-f", "87.5M:108M:25k", "-g", "40", "-i", "3", "-1", "-"],
-                                 capture_output=True, text=True, timeout=90).stdout
+            out = subprocess.run(["rtl_power", "-f", "87.5M:108M:25k", "-g", "40", "-i", "10", "-1", "-"],
+                                 capture_output=True, text=True, timeout=120).stdout
         except (OSError, subprocess.TimeoutExpired) as e:
             st["error"] = f"rtl_power : {e}"
             return []
-        peaks = find_peaks(parse_rtl_power(out), limit=FM_MAX)
+        peaks = find_peaks(parse_rtl_power(out), min_db=6.0, limit=FM_MAX)
         st.update(step="Lecture des noms RDS", total=len(peaks))
+        info: dict[float, tuple[str, str]] = {}
         for f in peaks:
-            name = ""
-            if shutil.which("redsea"):
-                cmd = f"timeout 9 rtl_fm -f {f:.2f}M -M fm -l 0 -A std -p 0 -s 171k -F 9 - 2>/dev/null | redsea -r 171k 2>/dev/null"
-                try:
-                    res = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=15).stdout
-                except subprocess.TimeoutExpired as e:
-                    res = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-                names = []
-                for ln in res.splitlines():
-                    try:
-                        ps = (json.loads(ln).get("ps") or "").strip()
-                    except ValueError:
-                        continue
-                    if ps:
-                        names.append(ps)
-                if names:
-                    name = max(set(names), key=names.count)
-            found.append({"freq": f, "name": name, "url": f"fm://{f:.1f}"})
+            info[f] = read_rds(f, 8)
+            found.append({"freq": f, "name": info[f][0], "url": f"fm://{f:.1f}", "pi": info[f][1]})
             st["found"] = list(found)
             st["done"] += 1
+        # deuxième essai, plus long, sur les fréquences restées sans nom
+        again = [f for f in peaks if not info[f][0]]
+        if again and shutil.which("redsea"):
+            st.update(step="Deuxième lecture RDS des stations sans nom", done=0, total=len(again))
+            for f in again:
+                info[f] = read_rds(f, 15)
+                for x in found:
+                    if x["freq"] == f:
+                        x["name"], x["pi"] = info[f]
+                st["found"] = list(found)
+                st["done"] += 1
+        # même code PI sur deux fréquences voisines = la même station vue deux fois : on garde la plus proche du centre
+        out_list, seen = [], {}
+        for x in found:
+            pi = x.get("pi")
+            if pi and pi in seen and abs(seen[pi]["freq"] - x["freq"]) <= 0.3:
+                continue
+            if pi:
+                seen[pi] = x
+            out_list.append(x)
+        found[:] = out_list
+        st["found"] = list(found)
         return found
     finally:
         ENGINE.scanning = False
