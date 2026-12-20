@@ -1166,8 +1166,9 @@ function guideRow(g) {
 views.admin = async (v, focus) => {
   const status = await api("admin/status");
   if (!status.ok) { try { await adminLogin(); } catch (e) { v.innerHTML = `<div class="empty"><b>Administration</b>Mot de passe demandé.<div style="margin-top:12px"><a class="btn small" href="#/admin">Réessayer</a></div></div>`; return; } }
-  const [data, dups, glog, keyFav, sets] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => []),
-    api("radio/key-favorites").catch(() => []), api("state").then((x) => x.settings || {}).catch(() => ({}))]);
+  const [data, dups, glog, keyFav, sets, rst] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => []),
+    api("radio/key-favorites").catch(() => []), api("state").then((x) => x.settings || {}).catch(() => ({})),
+    api("admin/reset").catch(() => ({ default_favorites: [], log: [], can_undo: false }))]);
   S.admin = data;
   const KN = { dab: "DAB+", fm: "FM", web: "internet" };
   const PDEF = { listen: ["web", "dab", "fm"], record: ["web", "dab", "fm"], sport: ["fm", "dab", "web"] };
@@ -1178,6 +1179,17 @@ views.admin = async (v, focus) => {
     <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour les radios réglées sur « Automatique » (fiche ⋯ › Sources) : quel flux essayer d'abord, puis ensuite. Si un flux tombe en panne, Onderra passe au suivant. La clé ne capte qu'un bouquet DAB+ ou une fréquence FM à la fois : un enregistrement garde toujours la priorité sur la clé.</p>
     <div class="adm-list">${Object.keys(PUSE).map((use) => `<div class="adm-row"><div class="adm-main"><b>${PUSE[use]}</b></div>
       <div class="adm-act" style="gap:6px">${[0, 1, 2].map((i) => (i ? "› " : "") + prioSel(use, i)).join(" ")}</div></div>`).join("")}</div></section>`;
+  const RST = {
+    settings: ["Paramètres par défaut", "Remet la priorité des flux, le tampon, la qualité, le sport par l'antenne… comme à l'installation. Gardés : jetons et clés collés, adresses Home Assistant, habillage, mot de passe."],
+    favorites: ["Favoris par défaut", `Remet en favori : ${rst.default_favorites.map((x) => esc(x.name)).join(", ") || "aucune radio"}. Les autres radios quittent les favoris (elles restent dans Explorer).`],
+    fm: ["Remettre la FM à zéro", "Retire les radios FM (et la source FM des fiches qui ont aussi internet ou DAB+) et efface les résultats de la recherche FM."],
+    dab: ["Remettre le DAB+ à zéro", "Retire les radios DAB+ (et la source DAB+ des fiches qui ont aussi internet ou FM) et efface les résultats de la recherche DAB+."],
+  };
+  const resetHtml = `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Réinitialiser</h3>${rst.can_undo ? '<button class="btn ghost small" data-rstundo>Annuler la dernière</button>' : ""}</div>
+    <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Une copie de la base est faite avant chaque remise à zéro. Les enregistrements et les podcasts téléchargés ne sont jamais effacés. Impossible pendant un enregistrement ou une recherche.</p>
+    <div class="adm-list">${Object.entries(RST).map(([k, [t, d]]) => `<div class="adm-row"><div class="adm-main"><b>${t}</b><small>${d}</small></div>
+      <div class="adm-act">${k === "favorites" ? '<button class="btn ghost small" data-rstdeffav>Garder mes favoris actuels comme défaut</button>' : ""}<button class="btn ghost small" data-rst="${k}">Réinitialiser</button></div></div>`).join("")}</div>
+    ${rst.log.length ? `<div class="adm-box" style="margin-top:10px;font-size:13px">${rst.log.slice(0, 8).map((l) => `<div>${esc(dayHm(l.at))} · <b>${esc(l.label)}</b> : ${esc(l.detail)}</div>`).join("")}</div>` : ""}</section>`;
   const keyFavHtml = keyFav.length ? `<div class="adm-box" style="margin-bottom:12px"><p style="font-size:14px;margin:0 0 10px">${keyFav.length} radio(s) FM/DAB+ venues de la clé sont dans vos favoris (ajoutées avant la nouvelle règle) : ${keyFav.slice(0, 8).map((x) => esc(x.name)).join(", ")}${keyFav.length > 8 ? "…" : ""}. Elles n'ont ni flux internet, ni émission suivie, ni enregistrement.</p>
     <button class="btn ghost small" data-keyfavoff>Les retirer des favoris (elles restent dans Explorer)</button></div>` : "";
   const dupHtml = dups.length ? `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Doublons à rassembler</h3></div>
@@ -1196,6 +1208,7 @@ views.admin = async (v, focus) => {
       ${keyFavHtml}
       <div id="scanall"></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
+    ${resetHtml}
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Mot de passe administrateur</h3></div>
     <div class="adm-box"><p class="muted" style="font-size:14px;margin:0 0 12px">${status.password ? "Un mot de passe protège l'administration et les réglages. L'écoute et les enregistrements restent libres." : "Facultatif. Sans mot de passe, tout le monde sur le réseau (et dans Home Assistant) peut changer les réglages et les grilles."}</p>
       <div class="row"><input name="pw1" type="password" autocomplete="new-password" placeholder="${status.password ? "Nouveau mot de passe" : "Mot de passe"}" style="flex:1">
@@ -1239,6 +1252,24 @@ views.admin = async (v, focus) => {
         toast(st.merged ? `Source ajoutée à « ${st.name} »` : `${f.name} ajoutée à la liste (Explorer › ${f.kind === "fm" ? "FM" : "DAB+"}) ; l'étoile la met dans vos favoris`); dabPanel(v); }
       catch (err) { toast(err.message); b.disabled = false; }
       return;
+    }
+    if ((b = t.closest("[data-rst]"))) {
+      const k = b.dataset.rst;
+      if (!confirm(`${RST[k][0]} ?\n\n${RST[k][1].replace(/<[^>]+>/g, "")}\n\nUne copie de la base est faite avant ; « Annuler la dernière » permet de revenir en arrière.`)) return;
+      b.disabled = true;
+      try { const r = await api(`admin/reset/${k}`, { method: "POST" }); toast(`${RST[k][0]} : ${r.detail}`); S.stations = await api("stations"); if (k === "settings") S.settings = (await api("state")).settings; }
+      catch (err) { toast(err.message); }
+      return reload();
+    }
+    if ((b = t.closest("[data-rstundo]"))) {
+      if (!confirm("Annuler la dernière remise à zéro ? La base revient exactement comme juste avant.")) return;
+      try { await api("admin/reset/undo", { method: "POST" }); toast("Dernière remise à zéro annulée"); S.stations = await api("stations"); S.settings = (await api("state")).settings; }
+      catch (err) { toast(err.message); }
+      return reload();
+    }
+    if ((b = t.closest("[data-rstdeffav]"))) {
+      try { const r = await api("admin/reset/default-favorites", { method: "PUT" }); toast(`${r.count} radio(s) gardée(s) comme favoris par défaut`); } catch (err) { toast(err.message); }
+      return reload();
     }
     if ((b = t.closest("[data-prio-save]"))) {
       const out = {};

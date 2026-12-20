@@ -719,3 +719,40 @@ def test_priority_and_key_favorites(client):
     assert client.post("/api/radio/key-favorites/unfavorite").json()["count"] == 1
     assert client.get("/api/radio/key-favorites").json() == []
     tm.shutdown()
+
+
+def test_resets_and_undo(client):
+    core = client.core
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/rtl.mp3"})
+    client.post("/api/stations/rtl/sources", json={"url": "fm://104.3"})
+    client.post("/api/stations", json={"id": "fm-99-8", "name": "Nostalgie", "url": "fm://99.8"})
+    client.post("/api/stations", json={"id": "dab-6A-f3", "name": "Fun Radio", "url": "dab://6A/0xf3"})
+    core.db.set("scan_found:fm", [{"url": "fm://99.8", "name": "Nostalgie"}])
+    client.put("/api/settings", json={"sport_on_air": False, "ha_url": "http://ha:8123"})
+    # favoris par défaut = ceux qui ont un flux internet
+    info = client.get("/api/admin/reset").json()
+    assert [x["id"] for x in info["default_favorites"]] == ["rtl"] and not info["can_undo"]
+    assert client.post("/api/admin/reset/favorites").json()["ok"]
+    favs = {s["id"] for s in core.db.q("SELECT id FROM stations WHERE favorite=1")}
+    assert favs == {"rtl"}
+    # FM : radio FM seule retirée, source FM retirée de RTL, résultats effacés
+    client.post("/api/admin/reset/fm")
+    ids = {s["id"] for s in core.db.q("SELECT id FROM stations")}
+    assert "fm-99-8" not in ids and "dab-6A-f3" in ids
+    assert [s["kind"] for s in client.get("/api/stations/rtl/sources").json()["sources"]] == ["web"]
+    assert core.db.get("scan_found:fm") is None
+    # paramètres : remis par défaut, adresse HA gardée
+    client.post("/api/admin/reset/settings")
+    s = client.get("/api/state").json()["settings"]
+    assert s["sport_on_air"] is True and s["ha_url"] == "http://ha:8123"
+    # annuler la dernière (paramètres) puis l'avant-dernière (FM)
+    assert client.post("/api/admin/reset/undo").json()["ok"]
+    assert client.get("/api/state").json()["settings"]["sport_on_air"] is False
+    client.post("/api/admin/reset/undo")
+    assert core.db.one("SELECT 1 FROM stations WHERE id='fm-99-8'")
+    log = client.get("/api/admin/reset").json()["log"]
+    assert [l["kind"] for l in log][:2] == ["undo", "undo"] and len(log) == 5
+    # refusé pendant un enregistrement
+    core.db.x("INSERT INTO recordings(id,station_id,title,start,end,status) VALUES(901,'rtl','x',0,1,'recording')")
+    assert client.post("/api/admin/reset/dab").status_code == 409
+    core.tuners.shutdown()

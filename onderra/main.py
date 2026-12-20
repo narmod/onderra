@@ -5,6 +5,7 @@ import logging
 import os
 import secrets
 import shutil
+import sqlite3
 import threading
 import time
 import uuid
@@ -952,6 +953,132 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         for i in ids:
             db.x("UPDATE stations SET favorite=0 WHERE id=?", (i,))
         return {"count": len(ids)}
+
+    # ------------------------------------------------------------ remise à zéro (Admin › Réinitialiser)
+    KEEP_SETTINGS = ("radiofrance_token", "ha_url", "ha_token", "podcastindex_key", "podcastindex_secret",
+                     "base_url", "dab_url", "timezone", "skin")
+    RESET_LABELS = {"settings": "Paramètres par défaut", "favorites": "Favoris par défaut",
+                    "fm": "Radios FM remises à zéro", "dab": "Radios DAB+ remises à zéro", "undo": "Dernière remise à zéro annulée"}
+    backups = core.data / "sauvegardes"
+
+    def default_favorites() -> list[str]:
+        got = db.get("default_favorites")
+        if got is not None:
+            return got
+        # au départ : les favoris qui ont un flux internet (pas ceux ajoutés depuis la clé)
+        return [s["id"] for s in db.q("SELECT * FROM stations WHERE favorite=1")
+                if any(x["kind"] == "web" for x in multisource.sources_of(s))]
+
+    def reset_guard():
+        if db.one("SELECT 1 FROM recordings WHERE status IN ('recording','exporting')"):
+            raise HTTPException(409, "un enregistrement est en cours : remise à zéro impossible tant qu'il n'est pas fini")
+        if scan_all_state["running"] or dab.scan_state["running"] or sdr.fm_scan_state["running"]:
+            raise HTTPException(409, "une recherche DAB+/FM est en cours : attendez la fin (ou arrêtez-la)")
+
+    def reset_backup(kind: str) -> str:
+        backups.mkdir(parents=True, exist_ok=True)
+        path = backups / f"onderra-avant-{kind}-{time.strftime('%Y%m%d-%H%M%S')}.db"
+        with db.lock:
+            dst = sqlite3.connect(path)
+            db.conn.backup(dst)
+            dst.close()
+        for old in sorted(backups.glob("onderra-avant-*.db"))[:-10]:  # garde les 10 dernières
+            old.unlink(missing_ok=True)
+        return path.name
+
+    def reset_note(kind: str, detail: str, backup: str | None):
+        log = db.get("reset_log", [])
+        log.append({"at": time.time(), "kind": kind, "label": RESET_LABELS[kind], "detail": detail, "backup": backup})
+        db.set("reset_log", log[-50:])
+
+    def drop_kind(kind: str) -> str:
+        removed = cleaned = kept = 0
+        for st in db.q("SELECT * FROM stations"):
+            srcs = multisource.sources_of(st)
+            rest = [s for s in srcs if s["kind"] != kind]
+            if len(rest) == len(srcs):
+                continue
+            if rest:  # la fiche garde ses autres flux (internet, l'autre bande)
+                url = st["url"] if any(s["url"] == st["url"] for s in rest) else rest[0]["url"]
+                db.x("UPDATE stations SET url=?, sources=? WHERE id=?", (url, multisource.dump(rest), st["id"]))
+                cleaned += 1
+            elif db.one("SELECT 1 FROM recordings WHERE station_id=?", (st["id"],)):
+                db.x("UPDATE stations SET favorite=0, always_buffer=0 WHERE id=?", (st["id"],))  # enregistrements gardés
+                kept += 1
+            else:
+                for t in ("shows", "guide", "nowplaying"):
+                    db.x(f"DELETE FROM {t} WHERE station_id=?", (st["id"],))
+                db.x("DELETE FROM stations WHERE id=?", (st["id"],))
+                removed += 1
+        db.x("DELETE FROM kv WHERE k=?", (f"scan_found:{kind}",))
+        (dab.scan_state if kind == "dab" else sdr.fm_scan_state)["found"] = []
+        return (f"{removed} radio(s) retirée(s), {cleaned} fiche(s) gardée(s) sans cette source"
+                + (f", {kept} gardée(s) pour leurs enregistrements" if kept else "") + ", résultats de recherche effacés")
+
+    @app.get("/api/admin/reset")
+    def reset_info(request: Request):
+        require_admin(request)
+        favs = default_favorites()
+        names = {s["id"]: s["name"] for s in db.q("SELECT id,name FROM stations")}
+        return {"default_favorites": [{"id": i, "name": names[i]} for i in favs if i in names],
+                "custom_default": db.get("default_favorites") is not None,
+                "log": db.get("reset_log", [])[::-1],
+                "can_undo": bool(sorted(backups.glob("onderra-avant-*.db"))) if backups.exists() else False}
+
+    @app.post("/api/admin/reset/{kind}")
+    def reset_do(kind: str, request: Request):
+        require_admin(request)
+        if kind == "undo":
+            return reset_undo(request)
+        if kind not in ("settings", "favorites", "fm", "dab"):
+            raise HTTPException(404, "remise à zéro inconnue")
+        reset_guard()
+        backup = reset_backup(kind)
+        if kind == "settings":
+            cur = db.get("settings", {}) or {}
+            db.set("settings", {k: cur[k] for k in KEEP_SETTINGS if k in cur})
+            core._settings_cache = None
+            detail = "réglages et priorité des flux remis par défaut (jetons, adresses et habillage gardés)"
+        elif kind == "favorites":
+            favs = set(default_favorites())
+            for st in db.q("SELECT id,favorite FROM stations"):
+                want = 1 if st["id"] in favs else 0
+                if st["favorite"] != want:
+                    db.x("UPDATE stations SET favorite=? WHERE id=?", (want, st["id"]))
+            detail = f"{len(favs)} radio(s) en favori"
+        else:
+            detail = drop_kind(kind)
+            core.tuners.fallback.clear()
+        reset_note(kind, detail, backup)
+        return {"ok": True, "detail": detail}
+
+    @app.put("/api/admin/reset/default-favorites")
+    def reset_set_default(request: Request):
+        """Garde les favoris actuels comme liste « par défaut »."""
+        require_admin(request)
+        ids = [s["id"] for s in db.q("SELECT id FROM stations WHERE favorite=1 ORDER BY position")]
+        db.set("default_favorites", ids)
+        return {"count": len(ids)}
+
+    @app.post("/api/admin/reset/undo")
+    def reset_undo(request: Request):
+        require_admin(request)
+        reset_guard()
+        files = sorted(backups.glob("onderra-avant-*.db")) if backups.exists() else []
+        if not files:
+            raise HTTPException(404, "aucune sauvegarde à remettre")
+        last = files[-1]
+        log = db.get("reset_log", [])  # le journal survit à l'annulation
+        with db.lock:
+            src = sqlite3.connect(last)
+            src.backup(db.conn)
+            src.close()
+        core._settings_cache = None
+        core.tuners.fallback.clear()
+        db.set("reset_log", log)
+        reset_note("undo", f"base remise comme avant ({last.name})", None)
+        last.rename(last.with_suffix(".remise"))
+        return {"ok": True}
 
     @app.post("/api/radio/scan-stop")
     def radio_scan_stop():
