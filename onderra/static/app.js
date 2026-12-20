@@ -30,7 +30,9 @@ const ICON = {
 async function api(path, opts = {}) {
   const o = { headers: {}, ...opts };
   if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
+  const tok = localStorage.getItem("onderra-admin"); if (tok) o.headers["X-Onderra-Admin"] = tok;
   const r = await fetch("api/" + path, o);
+  if (r.status === 401 && !opts.noLogin) { await adminLogin(); return api(path, { ...opts, noLogin: true }); }
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch (_) {}
@@ -548,12 +550,12 @@ let viewTimer = null;
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [name, arg] = h.split("/");
-  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library", station: "guide" }[name] || "listen";
+  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library", station: "guide", admin: "" }[name] ?? "listen";
   $$("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
   clearInterval(viewTimer);
   const v = $("#view");
   v.innerHTML = '<div class="spinner"></div>';
-  const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station }[name] || views.listen;
+  const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin }[name] || views.listen;
   fn(v, arg ? decodeURIComponent(arg) : undefined).catch((e) => { v.innerHTML = `<div class="empty"><b>Oups</b>${esc(e.message)}</div>`; });
   window.scrollTo(0, 0);
 }
@@ -916,33 +918,186 @@ function showForm(sh) {
 
 function stationSettings(id) {
   const st = S.stations.find((s) => s.id === id); if (!st) return;
-  const rf = ["FRANCEINTER", "FRANCEINFO", "FRANCECULTURE", "FRANCEMUSIQUE", "FIP", "MOUV"];
   sheet(`<h3>${esc(st.name)}</h3>
     <label class="switch"><span><b>Tampon permanent</b><br><small class="muted">Toujours reçue par le serveur : retour en arrière de ${S.settings.buffer_hours} h dès l'ouverture. Consomme ~${Math.round((S.settings.buffer_kbps || 96) * 0.45)} Mo/h de disque, effacés au fil de l'eau.</small></span><input type="checkbox" name="always" ${st.always_buffer ? "checked" : ""}></label>
-    <div class="field"><label>Source de la grille</label><select name="prov">
-      <option value="">Automatique (TuneIn) + mes émissions</option>
-      <option value="radiofrance" ${st.guide_provider === "radiofrance" ? "selected" : ""}>Radio France</option>
-      <option value="tunein" ${st.guide_provider === "tunein" ? "selected" : ""}>TuneIn (automatique)</option>
-      <option value="web" ${st.guide_provider === "web" ? "selected" : ""} ${st.guide_provider === "web" ? "" : "disabled"}>Site de la radio</option>
-      <option value="spi" ${st.guide_provider === "spi" ? "selected" : ""}>RadioDNS (fichier SPI)</option></select></div>
-    <div class="field rf ${st.guide_provider === "radiofrance" ? "" : "hidden"}"><label>Station Radio France</label><select name="rf">${rf.map((c) => `<option ${st.guide_ref === c ? "selected" : ""}>${c}</option>`).join("")}</select>
-      <div class="hint">${S.settings.radiofrance_token ? "Clé Radio France enregistrée." : "Ajoutez d'abord la clé gratuite Radio France dans les réglages."}</div></div>
-    <div class="field spi ${st.guide_provider === "spi" ? "" : "hidden"}"><label>Adresse du fichier SPI</label><input name="spi" value="${esc(st.guide_provider === "spi" ? st.guide_ref : "")}" placeholder="https://…/{date}_PI.xml"><div class="hint">{date} est remplacé par AAAAMMJJ.</div></div>
+    <div class="field"><label>Grille des programmes</label><a class="btn ghost small" href="#/admin/${encodeURIComponent(id)}" data-sheet-act="admin">Choisir la source ou régler un lecteur sur mesure ›</a></div>
     <div class="field"><label>Adresse du flux</label><input name="url" value="${esc(st.url)}"></div>
     <div class="row" style="justify-content:space-between;margin-top:8px"><button class="btn ghost" data-sheet-act="remove">Retirer des favoris</button><button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
   async (act, card) => {
     if (act === "remove") { await api("stations/" + encodeURIComponent(id), { method: "DELETE" }); closeSheet(); toast("Retirée de vos radios"); route(); return; }
+    if (act === "admin") { closeSheet(); return; }
     if (act !== "save") return;
-    const prov = card.querySelector("[name=prov]").value;
-    const body = { always_buffer: card.querySelector("[name=always]").checked ? 1 : 0, url: card.querySelector("[name=url]").value.trim(),
-      guide_provider: prov || null, guide_ref: prov === "radiofrance" ? card.querySelector("[name=rf]").value : prov === "spi" ? card.querySelector("[name=spi]").value.trim() : prov === "web" ? st.guide_ref : null };
+    const body = { always_buffer: card.querySelector("[name=always]").checked ? 1 : 0, url: card.querySelector("[name=url]").value.trim() };
     try { await api("stations/" + encodeURIComponent(id), { method: "PATCH", body }); closeSheet(); toast("Station mise à jour"); route(); }
     catch (e) { toast(e.message); }
-  }, (card) => {
-    card.querySelector("[name=prov]").addEventListener("change", (e) => {
-      card.querySelector(".rf").classList.toggle("hidden", e.target.value !== "radiofrance");
-      card.querySelector(".spi").classList.toggle("hidden", e.target.value !== "spi");
+  });
+}
+
+// ------------------------------------------------------------------ administration
+function adminLogin() {
+  return new Promise((resolve, reject) => {
+    sheet(`<h3>Mot de passe administrateur</h3>
+      <p class="muted" style="font-size:14px;margin-top:-4px">Cette action est réservée à l'administrateur d'Onderra.</p>
+      <form data-login><div class="field"><input name="pw" type="password" autocomplete="current-password" placeholder="Mot de passe" autofocus></div>
+      <div class="field err hidden" style="color:var(--accent2);font-size:14px"></div>
+      <div class="row" style="justify-content:flex-end"><button class="btn" type="submit">Se connecter</button></div></form>`, null, (card) => {
+      setTimeout(() => { const i = card.querySelector("[name=pw]"); if (i) i.focus(); }, 50);
+      card.querySelector("[data-login]").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const err = card.querySelector(".err");
+        try {
+          const r = await api("admin/login", { method: "POST", body: { password: card.querySelector("[name=pw]").value }, noLogin: true });
+          localStorage.setItem("onderra-admin", r.token || "");
+          S.loginReject = null; closeSheet(); resolve();
+        } catch (ex) { err.textContent = ex.message; err.classList.remove("hidden"); }
+      });
     });
+    S.loginReject = reject;
+  });
+}
+
+const PROVIDERS = [
+  ["", "Automatique (TuneIn)"], ["radiofrance", "Radio France (site, ou API avec la clé)"], ["web", "Site connu (Europe 1, Sud Radio)"],
+  ["tunein", "TuneIn (identifiant précis)"], ["spi", "RadioDNS (fichier SPI)"], ["scraper", "Lecteur sur mesure"], ["none", "Aucune (seulement mes émissions)"]];
+const provLabel = (p) => (PROVIDERS.find(([k]) => k === (p || "")) || [, p])[1];
+const dayHm = (ts) => new Date(ts * 1000).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" }) + " " + hm(ts);
+const ago = (ts) => { const d = now() - ts; return d < 90 ? "à l'instant" : d < 3600 ? `il y a ${Math.round(d / 60)} min` : d < 86400 ? `il y a ${Math.round(d / 3600)} h` : dayHm(ts); };
+
+function guideRow(g) {
+  const st = g.status || {};
+  const state = st.error ? `<span style="color:var(--accent2)">Erreur : ${esc(st.error)}</span>`
+    : g.upcoming ? `${g.upcoming} émissions à venir, jusqu'à ${esc(dayHm(g.until))}` : `<span style="color:var(--accent2)">Aucune émission à venir</span>`;
+  return `<div class="adm-row" data-gid="${esc(g.id)}">${logo({ name: g.name, art: g.art }, "thumb")}
+    <div class="adm-main"><b>${esc(g.name)}</b><small>${esc(provLabel(g.provider))}${g.ref ? " · " + esc(g.ref) : ""}${g.provider === "scraper" && g.scraper ? " · " + esc(g.scraper.mode) : ""}</small>
+      <small>${state}${st.at ? ` · lue ${esc(ago(st.at))}` : ""}</small></div>
+    <div class="adm-act"><button class="btn ghost small" data-admrefresh="${esc(g.id)}">Relire</button><button class="btn small" data-admedit="${esc(g.id)}">Régler</button></div></div>`;
+}
+
+views.admin = async (v, focus) => {
+  const status = await api("admin/status");
+  if (!status.ok) { try { await adminLogin(); } catch (e) { v.innerHTML = `<div class="empty"><b>Administration</b>Mot de passe demandé.<div style="margin-top:12px"><a class="btn small" href="#/admin">Réessayer</a></div></div>`; return; } }
+  const data = await api("admin/guides");
+  S.admin = data;
+  v.innerHTML = `<section class="section"><div class="section-head"><h2>Administration</h2><a class="link" href="#/guide">Grilles ›</a></div>
+    <div class="section-head"><h3 style="font:600 18px var(--serif)">Grilles des radios</h3><button class="btn ghost small" data-admall>Tout relire</button></div>
+    <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour chaque radio favorite : d'où vient sa grille et ce qu'Onderra a trouvé. « Régler » permet de changer de source ou de décrire un lecteur sur mesure pour le site de la radio.</p>
+    <div class="adm-list">${data.stations.map(guideRow).join("") || '<div class="empty">Aucune radio favorite.</div>'}</div></section>
+    <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Mot de passe administrateur</h3></div>
+    <div class="adm-box"><p class="muted" style="font-size:14px;margin:0 0 12px">${status.password ? "Un mot de passe protège l'administration et les réglages. L'écoute et les enregistrements restent libres." : "Facultatif. Sans mot de passe, tout le monde sur le réseau (et dans Home Assistant) peut changer les réglages et les grilles."}</p>
+      <div class="row"><input name="pw1" type="password" autocomplete="new-password" placeholder="${status.password ? "Nouveau mot de passe" : "Mot de passe"}" style="flex:1">
+        <input name="pw2" type="password" autocomplete="new-password" placeholder="Confirmer" style="flex:1"></div>
+      <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="btn small" data-admpw>${status.password ? "Changer le mot de passe" : "Poser le mot de passe"}</button>
+        ${status.password ? '<button class="btn ghost small" data-admpwoff>Retirer le mot de passe</button><button class="btn ghost small" data-admlogout>Se déconnecter</button>' : ""}</div></div></section>`;
+  const reload = () => views.admin(v);
+  v.onclick = async (e) => {
+    const t = e.target; let b;
+    if ((b = t.closest("[data-admedit]"))) return guideEditor(data.stations.find((g) => g.id === b.dataset.admedit), data, reload);
+    if ((b = t.closest("[data-admrefresh]"))) {
+      b.disabled = true; b.textContent = "Lecture…";
+      try { const g = await api(`admin/stations/${encodeURIComponent(b.dataset.admrefresh)}/refresh`, { method: "POST" }); const i = data.stations.findIndex((x) => x.id === g.id); data.stations[i] = g; b.closest(".adm-row").outerHTML = guideRow(g); }
+      catch (err) { toast(err.message); b.disabled = false; b.textContent = "Relire"; }
+      return;
+    }
+    if ((b = t.closest("[data-admall]"))) { b.disabled = true; b.textContent = "Lecture…"; try { await api("guide/refresh", { method: "POST" }); } catch (err) { toast(err.message); } return reload(); }
+    if ((b = t.closest("[data-admpw]"))) {
+      const p1 = v.querySelector("[name=pw1]").value, p2 = v.querySelector("[name=pw2]").value;
+      if (!p1) return toast("Tape un mot de passe");
+      if (p1 !== p2) return toast("Les deux mots de passe sont différents");
+      try { const r = await api("admin/password", { method: "PUT", body: { password: p1 } }); localStorage.setItem("onderra-admin", r.token || ""); toast("Mot de passe enregistré"); reload(); } catch (err) { toast(err.message); }
+      return;
+    }
+    if ((b = t.closest("[data-admpwoff]"))) {
+      if (!confirmDelete(b)) return;
+      try { await api("admin/password", { method: "PUT", body: { password: "" } }); localStorage.removeItem("onderra-admin"); toast("Mot de passe retiré"); reload(); } catch (err) { toast(err.message); }
+      return;
+    }
+    if ((b = t.closest("[data-admlogout]"))) { await api("admin/logout", { method: "POST" }).catch(() => {}); localStorage.removeItem("onderra-admin"); toast("Déconnecté"); location.hash = "#/"; }
+  };
+  if (focus) { const g = data.stations.find((x) => x.id === focus); if (g) guideEditor(g, data, reload); }
+};
+
+function scraperFields(c = {}) {
+  const css = c.css || {}, js = c.json || {};
+  const f = (grp, k, label, ph, val) => `<div class="field"><label>${label}</label><input name="${grp}.${k}" value="${esc(val || "")}" placeholder="${esc(ph)}"></div>`;
+  return `<div class="adm-scraper">
+    <div class="field"><label>Adresse de la page de grille</label><input name="url" value="${esc(c.url || "")}" placeholder="https://www.exemple.fr/grille?date={date:%Y-%m-%d}" inputmode="url">
+      <div class="hint">{date:%d-%m-%Y} est remplacé par chaque jour (hier, aujourd'hui, les jours suivants), {week} par 0 puis 1, {ts} par le début du jour en secondes. Sans ces repères, la page est lue une fois.</div></div>
+    <div class="row"><div class="field" style="flex:2"><label>Méthode</label><select name="mode">
+        ${[["auto", "Automatique (données de la page, sinon texte)"], ["texte", "Texte : heures puis titres"], ["css", "Sélecteurs CSS"], ["json", "Réponse JSON"]].map(([k, l]) => `<option value="${k}" ${(c.mode || "auto") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="field" style="flex:1"><label>Jours lus</label><input name="days" type="number" min="1" max="14" value="${c.days || 7}"></div></div>
+    <div class="m-texte m-auto"><div class="field"><label>Lignes à ignorer (expression régulière, facultatif)</label><input name="skip" value="${esc(c.skip || "")}" placeholder="(?i)^(écouter|voir plus|podcast)$"></div></div>
+    <div class="m-css"><div class="hint" style="margin-bottom:10px">Un sélecteur par information, cherché dans chaque bloc. Ajoute @attribut pour lire un attribut (ex. time@datetime, img@src).</div>
+      ${f("css", "item", "Bloc d'une émission", "li.programme", css.item)}
+      <div class="row">${f("css", "start", "Heure de début", ".heure", css.start)}${f("css", "end", "Heure de fin (facultatif)", ".fin", css.end)}</div>
+      <div class="row">${f("css", "title", "Titre", "h3", css.title)}${f("css", "subtitle", "Sous-titre", ".sous-titre", css.subtitle)}</div>
+      <div class="row">${f("css", "hosts", "Animateurs", ".animateur", css.hosts)}${f("css", "description", "Résumé", "p", css.description)}</div>
+      <div class="row">${f("css", "image", "Image", "img@src", css.image)}${f("css", "url", "Lien", "a@href", css.url)}</div></div>
+    <div class="m-json"><div class="hint" style="margin-bottom:10px">Chemins séparés par des points (ex. data.grid ou items[0].steps). Heures en secondes, millisecondes, ISO 8601 ou « 06:30 ».</div>
+      ${f("json", "items", "Liste des émissions", "data.grid", js.items)}
+      <div class="row">${f("json", "start", "Début", "start", js.start)}${f("json", "end", "Fin", "end", js.end)}</div>
+      <div class="row">${f("json", "title", "Titre", "title", js.title)}${f("json", "subtitle", "Sous-titre", "subtitle", js.subtitle)}</div>
+      <div class="row">${f("json", "hosts", "Animateurs", "hosts", js.hosts)}${f("json", "image", "Image", "image", js.image)}</div></div>
+    <div class="row" style="gap:8px"><button class="btn ghost small" data-sheet-act="test">Tester sans enregistrer</button></div>
+    <div class="adm-test"></div></div>`;
+}
+
+function readScraper(card) {
+  const c = { url: card.querySelector("[name=url]").value.trim(), mode: card.querySelector("[name=mode]").value,
+    days: +card.querySelector("[name=days]").value || 7, skip: card.querySelector("[name=skip]").value.trim(), css: {}, json: {} };
+  $$("[name^='css.'],[name^='json.']", card).forEach((i) => { const [g, k] = i.name.split("."); if (i.value.trim()) c[g][k] = i.value.trim(); });
+  return c;
+}
+
+function guideEditor(g, data, done) {
+  if (!g) return;
+  const sel = (name, vals, cur) => `<select name="${name}">${vals.map((x) => `<option ${cur === x ? "selected" : ""}>${x}</option>`).join("")}</select>`;
+  sheet(`<h3>Grille de ${esc(g.name)}</h3>
+    <div class="field"><label>Source</label><select name="prov">${PROVIDERS.map(([k, l]) => `<option value="${k}" ${(g.provider || "") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+    <div class="p p-radiofrance field"><label>Station Radio France</label>${sel("rf", data.radiofrance, g.provider === "radiofrance" ? g.ref : "")}</div>
+    <div class="p p-web field"><label>Site</label>${sel("web", data.web, g.provider === "web" ? g.ref : "")}</div>
+    <div class="p p-tunein field"><label>Identifiant TuneIn (sNNNN)</label><input name="tunein" value="${esc(g.tunein || "")}" placeholder="s6617">
+      <div class="hint">Laisse vide en automatique : Onderra cherche la radio par son nom.${g.tunein ? ` Identifiant trouvé : ${esc(g.tunein)}.` : ""}</div></div>
+    <div class="p p-spi field"><label>Adresse du fichier SPI</label><input name="spi" value="${esc(g.provider === "spi" ? g.ref || "" : "")}" placeholder="https://…/{date}_PI.xml"><div class="hint">{date} est remplacé par AAAAMMJJ.</div></div>
+    <div class="p p-scraper">${scraperFields(g.scraper || { url: g.homepage || "" })}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-sheet-act="save">Enregistrer et lire la grille</button></div>`,
+  async (act, card) => {
+    const prov = card.querySelector("[name=prov]").value;
+    const out = card.querySelector(".adm-test");
+    if (act === "test") {
+      out.innerHTML = '<div class="spinner"></div>';
+      try {
+        const r = await api("admin/scraper/test", { method: "POST", body: readScraper(card) });
+        const errs = r.pages.filter((p) => p.error);
+        out.innerHTML = `<p style="margin:10px 0 6px"><b>${r.count} émission${r.count > 1 ? "s" : ""} trouvée${r.count > 1 ? "s" : ""}</b> sur ${r.pages.length} page${r.pages.length > 1 ? "s" : ""}.</p>
+          ${errs.length ? `<p style="color:var(--accent2);font-size:13px;margin:0 0 6px">${errs.slice(0, 3).map((p) => esc(p.error)).join("<br>")}</p>` : ""}
+          <div class="adm-items">${r.items.slice(0, 30).map((i) => `<div><span>${esc(dayHm(i.start))}–${hm(i.end)}</span><b>${esc(i.title)}</b>${i.subtitle || i.hosts ? `<small>${esc(i.hosts || i.subtitle)}</small>` : ""}</div>`).join("")}</div>`;
+      } catch (e) { out.innerHTML = `<p style="color:var(--accent2)">${esc(e.message)}</p>`; }
+      return;
+    }
+    if (act !== "save") return;
+    const body = { provider: prov || null };
+    if (prov === "radiofrance") body.ref = card.querySelector("[name=rf]").value;
+    if (prov === "web") body.ref = card.querySelector("[name=web]").value;
+    if (prov === "spi") body.ref = card.querySelector("[name=spi]").value.trim();
+    if (prov === "tunein") body.ref = card.querySelector("[name=tunein]").value.trim();
+    if (!prov) body.tunein_reset = true;
+    if (prov === "scraper") body.scraper = readScraper(card);
+    const btn = card.querySelector("[data-sheet-act=save]"); btn.disabled = true; btn.textContent = "Lecture de la grille…";
+    try {
+      const r = await api(`admin/stations/${encodeURIComponent(g.id)}/guide`, { method: "PUT", body });
+      closeSheet();
+      toast(r.status && r.status.error ? "Enregistré, mais : " + r.status.error : `${r.upcoming} émissions à venir`);
+      done();
+    } catch (e) { toast(e.message); btn.disabled = false; btn.textContent = "Enregistrer et lire la grille"; }
+  }, (card) => {
+    const sync = () => {
+      const p = card.querySelector("[name=prov]").value;
+      $$(".p", card).forEach((el) => el.classList.toggle("hidden", !el.classList.contains("p-" + (p || "auto"))));
+      const m = card.querySelector("[name=mode]").value;
+      $$(".m-texte,.m-css,.m-json", card).forEach((el) => el.classList.toggle("hidden", !el.classList.contains("m-" + m)));
+    };
+    card.addEventListener("change", (e) => { if (e.target.name === "prov" || e.target.name === "mode") sync(); });
+    sync();
   });
 }
 
@@ -1149,9 +1304,11 @@ async function openSettings(skinsOnly = false) {
       <input name="ha_token" type="password" style="margin-top:8px" placeholder="${s.ha_token ? "Jeton enregistré — coller pour remplacer" : "Jeton d'accès longue durée"}" autocomplete="off">
       <div class="hint">Dans HA : votre profil › Sécurité › Jetons d'accès longue durée.</div></div>
     <div class="field"><label>Adresse de l'app vue des enceintes et du podcast (ex. http://192.168.3.91:8790)</label><input name="base_url" value="${esc(s.base_url || "")}" placeholder="${esc(location.origin)}" inputmode="url"></div>
+    <div class="field"><a class="btn ghost small" href="#/admin" data-sheet-act="admin">Administration › grilles, lecteurs sur mesure, mot de passe</a></div>
     <div class="row" style="justify-content:space-between;margin-top:6px"><span class="muted" style="font-size:13px">Onderra ${esc(st.version)}</span><button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
   async (act, card) => {
     if (act === "install" && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; closeSheet(); return; }
+    if (act === "admin") { closeSheet(); return; }
     if (act !== "save") return;
     const body = {};
     ["buffer_hours", "demand_minutes", "buffer_kbps", "record_kbps", "preroll_minutes", "linger_minutes"].forEach((k) => body[k] = +card.querySelector(`[name=${k}]`).value);
@@ -1174,7 +1331,10 @@ function sheet(html, onAct, onMount) {
   el.classList.add("open"); el.setAttribute("aria-hidden", "false");
   if (onMount) onMount(card);
 }
-function closeSheet() { const el = $("#sheet"); el.classList.remove("open"); el.setAttribute("aria-hidden", "true"); sheetHandler = null; }
+function closeSheet() {
+  const el = $("#sheet"); el.classList.remove("open"); el.setAttribute("aria-hidden", "true"); sheetHandler = null;
+  if (S.loginReject) { const r = S.loginReject; S.loginReject = null; r(new Error("Connexion administrateur annulée")); }
+}
 
 // ------------------------------------------------------------------ événements
 function bind() {

@@ -292,3 +292,79 @@ def test_radiofrance_site_page():
     assert items[0]["subtitle"] == "Le 6/9 accompagne votre matinée" and items[1]["subtitle"] is None
     assert items[0]["end"] - items[0]["start"] == 3 * 3600 + 12 * 60
     assert dt.datetime.fromtimestamp(items[3]["start"], tz).day == 20
+
+
+def test_scraper_modes():
+    import datetime as dt
+
+    from onderra import scraper
+    tz = ZoneInfo("Europe/Paris")
+    day = dt.date(2026, 12, 19)
+    page = """<html><body><nav>Écouter</nav><ul>
+      <li><span>06h00 - 09h00</span><h3>La matinale</h3><p>avec Jean Dupont</p></li>
+      <li><span>9h00</span><h3>Le magazine</h3><span>Écouter</span></li>
+      <li><span>23h30</span><h3>La nuit</h3></li>
+      <li><span>1h00</span><h3>Rediffusion</h3></li></ul></body></html>"""
+    items = scraper.finish(scraper.parse_text(page, tz, day))
+    assert [i["title"] for i in items] == ["La matinale", "Le magazine", "La nuit", "Rediffusion"]
+    first = dt.datetime.fromtimestamp(items[0]["start"], tz)
+    assert (first.hour, items[0]["end"] - items[0]["start"]) == (6, 3 * 3600)
+    assert items[0]["subtitle"] == "avec Jean Dupont"
+    assert items[1]["end"] == items[2]["start"] or items[1]["end"] - items[1]["start"] == 3600
+    assert dt.datetime.fromtimestamp(items[3]["start"], tz).date() == dt.date(2026, 12, 20)  # passe minuit
+
+    css = scraper.parse_css(page, tz, day, {"item": "li", "start": "span", "title": "h3", "hosts": "p"}, "https://x.fr/")
+    css = scraper.finish(css)
+    assert css[0]["hosts"] == "avec Jean Dupont" and css[0]["end"] - css[0]["start"] == 3 * 3600
+    assert len(css) == 4
+
+    data = {"data": {"grid": [{"startTime": 1766120400, "endTime": 1766131200, "title": "A", "presenters": [{"name": "X"}, {"name": "Y"}]},
+                              {"startTime": "2026-12-19T09:00:00+01:00", "title": "B"}]}}
+    js = scraper.finish(scraper.parse_json(data, tz, day, {"items": "data.grid", "start": "startTime", "end": "endTime",
+                                                             "title": "title", "hosts": "presenters"}))
+    assert [i["title"] for i in js] == ["A", "B"] and js[0]["hosts"] == "X, Y"
+
+    ld = '<script type="application/ld+json">{"@graph":[{"@type":"BroadcastEvent","name":"Journal","startDate":"2026-12-19T12:00:00+01:00","endDate":"2026-12-19T12:30:00+01:00"}]}</script>'
+    got = scraper.parse_jsonld(ld, tz)
+    assert got[0]["title"] == "Journal" and got[0]["end"] - got[0]["start"] == 1800
+
+    urls = scraper.urls({"url": "https://x.fr/g?d={date:%d-%m-%Y}", "days": 3}, tz, day)
+    assert [u for u, _ in urls] == ["https://x.fr/g?d=18-12-2026", "https://x.fr/g?d=19-12-2026", "https://x.fr/g?d=20-12-2026"]
+    with pytest.raises(scraper.ScraperError):
+        scraper.clean({"url": "ftp://x"})
+    with pytest.raises(scraper.ScraperError):
+        scraper.clean({"url": "https://x.fr", "mode": "css"})
+
+
+def test_admin_password_and_guide_source(client, monkeypatch):
+    from onderra import scraper
+    st = client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/x"}).json()
+    assert client.get("/api/admin/status").json() == {"password": False, "ok": True}
+    assert client.put("/api/settings", json={"skin": "neon"}).status_code == 200
+
+    def fake_run(cfg, tz, today=None):
+        t = time.time()
+        return {"items": [{"start": t - 600, "end": t + 3000, "title": "Les Grosses Têtes"},
+                          {"start": t + 3000, "end": t + 6600, "title": "On refait le monde"}], "pages": [{"url": cfg["url"], "count": 2}]}
+    monkeypatch.setattr(scraper, "run", fake_run)
+    r = client.post("/api/admin/scraper/test", json={"url": "https://www.rtl.fr/grille", "mode": "texte"}).json()
+    assert r["count"] == 2 and r["items"][0]["title"] == "Les Grosses Têtes"
+    g = client.put(f"/api/admin/stations/{st['id']}/guide",
+                   json={"provider": "scraper", "scraper": {"url": "https://www.rtl.fr/grille", "mode": "texte"}}).json()
+    assert g["provider"] == "scraper" and g["upcoming"] == 2 and g["status"]["count"] == 2
+    assert client.put(f"/api/admin/stations/{st['id']}/guide", json={"provider": "scraper", "scraper": {"url": "x"}}).status_code == 400
+
+    # mot de passe : réglages et administration protégés, écoute libre
+    tok = client.put("/api/admin/password", json={"password": "secret1"}).json()["token"]
+    assert client.get("/api/state").json()["admin_password"] is True
+    assert client.put("/api/settings", json={"skin": "studio"}).status_code == 401
+    assert client.get("/api/admin/guides").status_code == 401
+    assert client.get("/api/stations").status_code == 200
+    assert client.post("/api/admin/login", json={"password": "faux"}).status_code == 403
+    tok2 = client.post("/api/admin/login", json={"password": "secret1"}).json()["token"]
+    for t in (tok, tok2):
+        assert client.put("/api/settings", json={"skin": "studio"}, headers={"X-Onderra-Admin": t}).status_code == 200
+    h = {"X-Onderra-Admin": tok2}
+    assert [s["name"] for s in client.get("/api/admin/guides", headers=h).json()["stations"]] == ["RTL"]
+    assert client.put("/api/admin/password", json={"password": ""}, headers=h).json()["password"] is False
+    assert client.put("/api/settings", json={"skin": "studio"}).status_code == 200

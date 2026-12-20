@@ -239,6 +239,18 @@ def parse_spi(xml: bytes) -> list[dict]:
     return out
 
 
+def refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
+    """Rafraîchit la grille d'une radio et note le résultat (affiché dans la page Admin)."""
+    try:
+        n = refresh_guide(db, station, settings)
+        db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": n})
+        return n
+    except Exception as e:
+        msg = str(e) or e.__class__.__name__
+        db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": 0, "error": msg})
+        return f"erreur : {msg}"
+
+
 def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
     prov, ref = station.get("guide_provider"), station.get("guide_ref")
     now = time.time()
@@ -276,6 +288,16 @@ def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
         items = webgrids.fetch(ref, ZoneInfo(settings.get("timezone") or "Europe/Paris"))
         if items:
             start = min(start, min(i["start"] for i in items))
+            end = max(end, max(i["end"] for i in items))
+    elif prov == "scraper":
+        from zoneinfo import ZoneInfo
+        from . import scraper
+        cfg = db.get(f"scraper:{station['id']}")
+        if not cfg:
+            return 0
+        items = scraper.fetch(cfg, ZoneInfo(settings.get("timezone") or "Europe/Paris"))
+        if items:
+            start = min(start, items[0]["start"])
             end = max(end, max(i["end"] for i in items))
     elif prov == "spi" and ref:
         items = []

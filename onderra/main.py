@@ -93,18 +93,23 @@ class App:
     def _background(self) -> None:
         last_guide = last_pod = last_logo = 0.0
         last_icy: dict[str, float] = {}
+        last_try: dict[str, float] = {}
         last_rf: dict[str, float] = {}
         rf_fail: dict[str, int] = {}
         while not self._stop.is_set():
             now = time.time()
             try:
-                if now - last_guide > 3 * 3600:
+                full = now - last_guide > 3 * 3600
+                if full:
                     last_guide = now
-                    for st in self.db.q("SELECT * FROM stations WHERE favorite=1"):
-                        try:
-                            sources.refresh_guide(self.db, st, self.settings())
-                        except Exception as e:
-                            log.warning("grille %s : %s", st["name"], e)
+                for st in self.db.q("SELECT * FROM stations WHERE favorite=1"):
+                    # toutes les 3 h ; plus tôt (toutes les 30 min) pour une radio qui n'a encore rien d'à venir
+                    empty = not self.db.one("SELECT 1 FROM guide WHERE station_id=? AND end>? LIMIT 1", (st["id"], now))
+                    if full or (empty and now - last_try.get(st["id"], 0) > 1800):
+                        last_try[st["id"]] = now
+                        res = sources.refresh_guide_status(self.db, st, self.settings())
+                        if isinstance(res, str):
+                            log.warning("grille %s : %s", st["name"], res)
                 if now - last_logo > 600:
                     last_logo = now
                     artwork.fill_station_logos(self.db)
@@ -187,11 +192,12 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         s = dict(core.settings())
         s["radiofrance_token"] = bool(s.get("radiofrance_token"))
         s["ha_token"] = bool(s.get("ha_token"))
-        return {"name": APP_NAME, "version": __version__, "settings": s,
+        return {"name": APP_NAME, "version": __version__, "settings": s, "admin_password": bool(db.get("admin_pw")),
                 "feed_token": db.get("feed_token"), "time": time.time()}
 
     @app.put("/api/settings")
-    def put_settings(patch: dict = Body(...)):
+    def put_settings(request: Request, patch: dict = Body(...)):
+        require_admin(request)
         for secret in ("radiofrance_token", "ha_token"):
             if patch.get(secret) is True:
                 patch.pop(secret)
@@ -280,22 +286,26 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
               "radiofrance" if rf else "web" if web else None, rf or web, time.time()))
         if not sid.startswith("custom-"):
             threading.Thread(target=sources.directory_click, args=(sid,), daemon=True).start()
+        if background:  # grille lue tout de suite, sans attendre le passage des 3 h
+            threading.Thread(target=sources.refresh_guide_status, args=(db, station_or_404(sid), core.settings()),
+                             daemon=True).start()
         if not st.get("no_artwork"):
             threading.Thread(target=artwork.resolve_station_logo, args=(db, station_or_404(sid)), daemon=True).start()
         return enrich(station_or_404(sid))
 
     @app.patch("/api/stations/{sid}")
-    def patch_station(sid: str, patch: dict = Body(...)):
+    def patch_station(sid: str, request: Request, patch: dict = Body(...)):
         station_or_404(sid)
+        if {"guide_provider", "guide_ref"} & set(patch):
+            require_admin(request)
         allowed = {"name", "url", "favicon", "logo", "favorite", "position", "always_buffer", "guide_provider", "guide_ref"}
         for k, v in patch.items():
             if k in allowed:
                 db.x(f"UPDATE stations SET {k}=? WHERE id=?", (v, sid))
         if {"guide_provider", "guide_ref"} & set(patch):
-            try:
-                sources.refresh_guide(db, station_or_404(sid), core.settings())
-            except Exception as e:
-                raise HTTPException(502, f"grille : {e}")
+            res = sources.refresh_guide_status(db, station_or_404(sid), core.settings())
+            if isinstance(res, str):
+                raise HTTPException(502, f"grille : {res}")
         return enrich(station_or_404(sid))
 
     @app.post("/api/stations/order")
@@ -398,10 +408,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def guide_refresh():
         res = {}
         for st in db.q("SELECT * FROM stations WHERE favorite=1"):
-            try:
-                res[st["name"]] = sources.refresh_guide(db, st, core.settings())
-            except Exception as e:
-                res[st["name"]] = f"erreur : {e}"
+            res[st["name"]] = sources.refresh_guide_status(db, st, core.settings())
         return res
 
     # ------------------------------------------------------------ émissions (grille perso)
@@ -450,6 +457,140 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(sh.get("start", ""))) \
                 or not 1 <= int(sh.get("duration") or 0) <= 24 * 60:
             raise HTTPException(400, "émission incomplète (titre, jours, heure HH:MM, durée en minutes)")
+
+    # ------------------------------------------------------------ administration
+    def admin_ok(request: Request) -> bool:
+        if not db.get("admin_pw"):
+            return True
+        tok = request.headers.get("x-onderra-admin") or ""
+        sessions = db.get("admin_sessions", {}) or {}
+        return bool(tok) and sessions.get(tok, 0) > time.time()
+
+    def require_admin(request: Request) -> None:
+        if not admin_ok(request):
+            raise HTTPException(401, "mot de passe administrateur demandé")
+
+    def hash_pw(pw: str, salt: bytes | None = None) -> dict:
+        import hashlib
+        salt = salt or os.urandom(16)
+        return {"salt": salt.hex(), "hash": hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200_000).hex()}
+
+    def check_pw(pw: str) -> bool:
+        import hmac
+        stored = db.get("admin_pw")
+        if not stored:
+            return True
+        return hmac.compare_digest(hash_pw(pw, bytes.fromhex(stored["salt"]))["hash"], stored["hash"])
+
+    def new_session() -> str:
+        tok = secrets.token_urlsafe(24)
+        now = time.time()
+        sessions = {k: v for k, v in (db.get("admin_sessions", {}) or {}).items() if v > now}
+        sessions[tok] = now + 30 * 86400
+        db.set("admin_sessions", sessions)
+        return tok
+
+    @app.get("/api/admin/status")
+    def admin_status(request: Request):
+        return {"password": bool(db.get("admin_pw")), "ok": admin_ok(request)}
+
+    @app.post("/api/admin/login")
+    def admin_login(body: dict = Body(...)):
+        if not db.get("admin_pw"):
+            return {"token": ""}
+        if not check_pw(str(body.get("password") or "")):
+            time.sleep(1.5)
+            raise HTTPException(403, "mot de passe incorrect")
+        return {"token": new_session()}
+
+    @app.post("/api/admin/logout")
+    def admin_logout(request: Request):
+        tok = request.headers.get("x-onderra-admin") or ""
+        sessions = db.get("admin_sessions", {}) or {}
+        sessions.pop(tok, None)
+        db.set("admin_sessions", sessions)
+        return {"ok": True}
+
+    @app.put("/api/admin/password")
+    def admin_password(request: Request, body: dict = Body(...)):
+        """Pose, change ou retire (mot de passe vide) le mot de passe administrateur."""
+        require_admin(request)
+        new = str(body.get("password") or "")
+        if not new:
+            db.x("DELETE FROM kv WHERE k IN ('admin_pw','admin_sessions')")
+            return {"password": False, "token": ""}
+        if len(new) < 4:
+            raise HTTPException(400, "4 caractères minimum")
+        db.set("admin_pw", hash_pw(new))
+        db.set("admin_sessions", {})
+        return {"password": True, "token": new_session()}
+
+    def guide_info(st: dict) -> dict:
+        now = time.time()
+        nxt = db.one("SELECT COUNT(*) n, MAX(end) last FROM guide WHERE station_id=? AND end>?", (st["id"], now))
+        return {"id": st["id"], "name": st["name"], "art": st.get("logo") or st.get("favicon"),
+                "homepage": st.get("homepage"), "provider": st.get("guide_provider"), "ref": st.get("guide_ref"),
+                "scraper": db.get(f"scraper:{st['id']}"), "status": db.get(f"guide_status:{st['id']}"),
+                "upcoming": nxt["n"], "until": nxt["last"],
+                "tunein": db.get(f"tunein:{st['id']}")}
+
+    @app.get("/api/admin/guides")
+    def admin_guides(request: Request):
+        require_admin(request)
+        rows = db.q("SELECT * FROM stations WHERE favorite=1 ORDER BY position, name COLLATE NOCASE")
+        return {"stations": [guide_info(r) for r in rows],
+                "web": sorted(set(webgrids.KNOWN.values())), "radiofrance": sorted(webgrids.RF_SLUGS)}
+
+    @app.put("/api/admin/stations/{sid}/guide")
+    def admin_set_guide(sid: str, request: Request, body: dict = Body(...)):
+        """Choisit la source de grille d'une radio (et règle son lecteur sur mesure), puis la relit."""
+        from . import scraper
+        require_admin(request)
+        st = station_or_404(sid)
+        prov = body.get("provider") or None
+        if prov not in (None, "radiofrance", "web", "tunein", "spi", "scraper", "none"):
+            raise HTTPException(400, "source inconnue")
+        ref = (body.get("ref") or "").strip() or None
+        if prov == "scraper":
+            try:
+                db.set(f"scraper:{sid}", scraper.clean(body.get("scraper")))
+            except scraper.ScraperError as e:
+                raise HTTPException(400, str(e))
+        if prov in ("radiofrance", "web", "spi") and not ref:
+            raise HTTPException(400, "référence manquante pour cette source")
+        if prov == "tunein" and ref:
+            db.set(f"tunein:{sid}", ref)
+        elif prov in (None, "tunein") and body.get("tunein_reset"):
+            db.x("DELETE FROM kv WHERE k=?", (f"tunein:{sid}",))
+        db.x("UPDATE stations SET guide_provider=?, guide_ref=? WHERE id=?",
+             (prov, ref if prov not in ("tunein", "scraper", "none", None) else None, sid))
+        if prov == "none":
+            db.x("DELETE FROM guide WHERE station_id=? AND source!='rflive'", (sid,))
+        st = station_or_404(sid)
+        sources.refresh_guide_status(db, st, core.settings())
+        return guide_info(st)
+
+    @app.post("/api/admin/stations/{sid}/refresh")
+    def admin_refresh(sid: str, request: Request):
+        require_admin(request)
+        st = station_or_404(sid)
+        sources.refresh_guide_status(db, st, core.settings())
+        return guide_info(st)
+
+    @app.post("/api/admin/scraper/test")
+    def admin_scraper_test(request: Request, cfg: dict = Body(...)):
+        """Essaie un lecteur sur mesure sans l'enregistrer : renvoie les créneaux trouvés (pas la page)."""
+        from zoneinfo import ZoneInfo
+
+        from . import scraper
+        require_admin(request)
+        try:
+            res = scraper.run(cfg, ZoneInfo(core.settings().get("timezone") or "Europe/Paris"))
+        except scraper.ScraperError as e:
+            raise HTTPException(400, str(e))
+        items = res["items"]
+        return {"count": len(items), "pages": res["pages"],
+                "items": [{k: i.get(k) for k in ("start", "end", "title", "subtitle", "hosts")} for i in items[:60]]}
 
     # ------------------------------------------------------------ enregistrements
     @app.get("/api/recordings")
