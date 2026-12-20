@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, APP_NAME, artwork, rflive, sources, webgrids
+from . import __version__, APP_NAME, artwork, mytuner, rflive, sources, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -81,6 +81,9 @@ class App:
             ref = webgrids.guess(st["name"])
             if ref:
                 self.db.x("UPDATE stations SET guide_provider='web', guide_ref=? WHERE id=?", (ref, st["id"]))
+            elif mytuner.guess(st["name"]):
+                self.db.x("UPDATE stations SET guide_provider='mytuner', guide_ref=? WHERE id=?",
+                          (mytuner.guess(st["name"]), st["id"]))
         self.tuners.start()
         self.recorder.start()
         threading.Thread(target=self._background, name="background", daemon=True).start()
@@ -277,13 +280,14 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         sid = st.get("id") or f"custom-{uuid.uuid4().hex[:10]}"
         rf = sources.guess_radiofrance(st["name"])
         web = None if rf else webgrids.guess(st["name"])
+        myt = None if rf or web else mytuner.guess(st["name"])
         pos = (db.one("SELECT MAX(position) m FROM stations")["m"] or 0) + 1
         db.x("""INSERT INTO stations(id,name,url,homepage,favicon,country,tags,codec,bitrate,favorite,position,
                 guide_provider,guide_ref,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET favorite=MAX(favorite, excluded.favorite), url=excluded.url""",
              (sid, st["name"].strip(), st["url"].strip(), st.get("homepage"), st.get("favicon"), st.get("country"),
               st.get("tags"), st.get("codec"), st.get("bitrate") or 0, 1 if st.get("favorite", True) else 0, pos,
-              "radiofrance" if rf else "web" if web else None, rf or web, time.time()))
+              "radiofrance" if rf else "web" if web else "mytuner" if myt else None, rf or web or myt, time.time()))
         if not sid.startswith("custom-"):
             threading.Thread(target=sources.directory_click, args=(sid,), daemon=True).start()
         if background:  # grille lue tout de suite, sans attendre le passage des 3 h
@@ -548,7 +552,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         require_admin(request)
         st = station_or_404(sid)
         prov = body.get("provider") or None
-        if prov not in (None, "radiofrance", "web", "tunein", "spi", "scraper", "none"):
+        if prov not in (None, "radiofrance", "web", "tunein", "mytuner", "spi", "scraper", "none"):
             raise HTTPException(400, "source inconnue")
         ref = (body.get("ref") or "").strip() or None
         if prov == "scraper":
@@ -556,7 +560,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 db.set(f"scraper:{sid}", scraper.clean(body.get("scraper")))
             except scraper.ScraperError as e:
                 raise HTTPException(400, str(e))
-        if prov in ("radiofrance", "web", "spi") and not ref:
+        if prov in ("radiofrance", "web", "spi", "mytuner") and not ref:
             raise HTTPException(400, "référence manquante pour cette source")
         if prov == "tunein" and ref:
             db.set(f"tunein:{sid}", ref)

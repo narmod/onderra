@@ -368,3 +368,22 @@ def test_admin_password_and_guide_source(client, monkeypatch):
     assert [s["name"] for s in client.get("/api/admin/guides", headers=h).json()["stations"]] == ["RTL"]
     assert client.put("/api/admin/password", json={"password": ""}, headers=h).json()["password"] is False
     assert client.put("/api/settings", json={"skin": "studio"}).status_code == 200
+
+
+def test_mytuner_week():
+    import datetime as dt
+
+    from onderra import mytuner
+    page = """<div class="programming"><table id="radio-programming-monday" class="radio-programming">
+      <tr class="table-header"><th>Heure</th><th>Programme</th></tr>
+      <tr><td class="has-border">07:00 - 09:00</td><td class="has-border">RTL Matin - Yves Calvi</td></tr>
+      <tr><td class="has-border">23:00 - 00:00</td><td class="has-border">Les Nocturnes</td></tr></table>
+      <table id="radio-programming-sunday" class="radio-programming"><tr><td>12:00 - 13:00</td><td>Le Grand Jury - X &amp; Y</td></tr></table></div>"""
+    week = mytuner.parse_week(page)
+    assert week[0][0] == (420, 540, "RTL Matin", "Yves Calvi") and week[0][1][1] == 24 * 60
+    assert week[6][0][3] == "X & Y"
+    tz = ZoneInfo("Europe/Paris")
+    items = mytuner.expand(week, tz, dt.date(2026, 12, 20), days=2)  # dim. 20 : sam. 19, dim. 20, lun. 21
+    assert [i["title"] for i in items] == ["Le Grand Jury", "RTL Matin", "Les Nocturnes"]
+    assert dt.datetime.fromtimestamp(items[1]["start"], tz) == dt.datetime(2026, 12, 21, 7, 0, tzinfo=tz)
+    assert mytuner.guess("RTL") and not mytuner.guess("RTL2")

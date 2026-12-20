@@ -289,6 +289,13 @@ def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
         if items:
             start = min(start, min(i["start"] for i in items))
             end = max(end, max(i["end"] for i in items))
+    elif prov == "mytuner" and ref:
+        from zoneinfo import ZoneInfo
+        from . import mytuner
+        items = mytuner.fetch(ref, ZoneInfo(settings.get("timezone") or "Europe/Paris"))
+        if items:
+            start = min(start, items[0]["start"])
+            end = max(end, items[-1]["end"])
     elif prov == "scraper":
         from zoneinfo import ZoneInfo
         from . import scraper

@@ -958,7 +958,7 @@ function adminLogin() {
 
 const PROVIDERS = [
   ["", "Automatique (TuneIn)"], ["radiofrance", "Radio France (site, ou API avec la clé)"], ["web", "Site connu (Europe 1, Sud Radio)"],
-  ["tunein", "TuneIn (identifiant précis)"], ["spi", "RadioDNS (fichier SPI)"], ["scraper", "Lecteur sur mesure"], ["none", "Aucune (seulement mes émissions)"]];
+  ["tunein", "TuneIn (identifiant précis)"], ["mytuner", "myTuner (grille de la semaine)"], ["spi", "RadioDNS (fichier SPI)"], ["scraper", "Lecteur sur mesure"], ["none", "Aucune (seulement mes émissions)"]];
 const provLabel = (p) => (PROVIDERS.find(([k]) => k === (p || "")) || [, p])[1];
 const dayHm = (ts) => new Date(ts * 1000).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" }) + " " + hm(ts);
 const ago = (ts) => { const d = now() - ts; return d < 90 ? "à l'instant" : d < 3600 ? `il y a ${Math.round(d / 60)} min` : d < 86400 ? `il y a ${Math.round(d / 3600)} h` : dayHm(ts); };
@@ -1057,6 +1057,8 @@ function guideEditor(g, data, done) {
     <div class="p p-web field"><label>Site</label>${sel("web", data.web, g.provider === "web" ? g.ref : "")}</div>
     <div class="p p-tunein field"><label>Identifiant TuneIn (sNNNN)</label><input name="tunein" value="${esc(g.tunein || "")}" placeholder="s6617">
       <div class="hint">Laisse vide en automatique : Onderra cherche la radio par son nom.${g.tunein ? ` Identifiant trouvé : ${esc(g.tunein)}.` : ""}</div></div>
+    <div class="p p-mytuner field"><label>Page de la radio sur myTuner</label><input name="mytuner" value="${esc(g.provider === "mytuner" ? g.ref || "" : "")}" placeholder="https://mytuner-radio.com/fr/radio/…" inputmode="url">
+      <div class="hint">Cherche la radio sur mytuner-radio.com et colle l'adresse de sa page : Onderra lit sa grille de la semaine (lundi → dimanche).</div></div>
     <div class="p p-spi field"><label>Adresse du fichier SPI</label><input name="spi" value="${esc(g.provider === "spi" ? g.ref || "" : "")}" placeholder="https://…/{date}_PI.xml"><div class="hint">{date} est remplacé par AAAAMMJJ.</div></div>
     <div class="p p-scraper">${scraperFields(g.scraper || { url: g.homepage || "" })}</div>
     <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" data-sheet-act="save">Enregistrer et lire la grille</button></div>`,
@@ -1079,6 +1081,7 @@ function guideEditor(g, data, done) {
     if (prov === "radiofrance") body.ref = card.querySelector("[name=rf]").value;
     if (prov === "web") body.ref = card.querySelector("[name=web]").value;
     if (prov === "spi") body.ref = card.querySelector("[name=spi]").value.trim();
+    if (prov === "mytuner") body.ref = card.querySelector("[name=mytuner]").value.trim();
     if (prov === "tunein") body.ref = card.querySelector("[name=tunein]").value.trim();
     if (!prov) body.tunein_reset = true;
     if (prov === "scraper") body.scraper = readScraper(card);
