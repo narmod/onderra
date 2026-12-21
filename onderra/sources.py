@@ -432,7 +432,7 @@ def refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
         from . import mytuner
         notes = []
         try:
-            url = mytuner.discover(station["name"], log=notes.append)
+            url = mytuner.discover(station["name"], log=notes.append, db=db)
         except Exception as e:
             url, notes = None, notes + [str(e)]
         if url:
@@ -480,13 +480,25 @@ def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
         # sans clé Radio France, ou pour toute autre radio : grille TuneIn
         from zoneinfo import ZoneInfo
         from . import tunein
+        tz = ZoneInfo(settings.get("timezone") or "Europe/Paris")
         gid = db.get(f"tunein:{station['id']}")
-        if not gid:
-            gid = tunein.search(station["name"])
-            if not gid:
-                return 0
-            db.set(f"tunein:{station['id']}", gid)
-        items = tunein.fetch(gid, ZoneInfo(settings.get("timezone") or "Europe/Paris"))
+        items = tunein.fetch(gid, tz) if gid else []
+        tried = db.get(f"tunein_alt:{station['id']}") or 0
+        if not items and time.time() - tried > 12 * 3600:
+            # pas de grille sur la station retenue : essayer les autres stations TuneIn du même nom
+            # (une webradio dérivée « … SKETCHES » n'a pas de grille, la station mère oui) ; au plus 2 fois par jour
+            db.set(f"tunein_alt:{station['id']}", time.time())
+            for alt in tunein.ranked(station["name"])[:6]:
+                if alt == gid:
+                    continue
+                got = tunein.fetch(alt, tz, days=1)
+                if got:
+                    gid = alt
+                    db.set(f"tunein:{station['id']}", gid)
+                    items = tunein.fetch(gid, tz)
+                    break
+        if not items and not gid:
+            return 0
         prov = "tunein"
         if items:
             start = min(start, items[0]["start"])

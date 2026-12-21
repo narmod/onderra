@@ -547,8 +547,8 @@ def test_key_guard_recording(client, monkeypatch):
 
 def test_guide_log_and_fallback(client, monkeypatch):
     from onderra import mytuner, sources, tunein
-    monkeypatch.setattr(tunein, "search", lambda name: None)
-    monkeypatch.setattr(mytuner, "discover", lambda name, log=None: "https://mytuner-radio.com/fr/radio/x-1/")
+    monkeypatch.setattr(tunein, "ranked", lambda name, client=None: [])
+    monkeypatch.setattr(mytuner, "discover", lambda name, log=None, db=None: "https://mytuner-radio.com/fr/radio/x-1/")
     monkeypatch.setattr(mytuner, "fetch", lambda url, tz: [{"start": time.time() + 60, "end": time.time() + 3600, "title": "Le Morning"}])
     client.post("/api/stations", json={"id": "x", "name": "Radio X", "url": "http://x/x.mp3"})
     st = client.core.db.one("SELECT * FROM stations WHERE id='x'")
@@ -1134,3 +1134,12 @@ def test_icy_ad_markers():
     br = adcut.icy_breaks(ev, s, s + 500)
     assert br[0]["start"] == 100 and br[0]["end"] == 150 and br[0]["source"] == "régie"
     assert br[1]["start"] == 300
+
+
+def test_tunein_prefers_parent_station(monkeypatch):
+    from onderra import tunein
+    res = [{"id": "s187916", "text": "RIRE ET CHANSONS SKETCHES"}, {"id": "s186170", "text": "Rire et Chansons Canulars"},
+           {"id": "s14877", "text": "RIRE & CHANSONS"}]
+    monkeypatch.setattr(tunein, "candidates", lambda q, c, types=True: res)
+    assert tunein.ranked("Rire et Chansons")[0] == "s14877"
+    assert tunein.search("RIRE ET CHANSONS") == "s14877"

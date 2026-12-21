@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import unicodedata
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -30,7 +31,9 @@ def _walk(node):
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    s = unicodedata.normalize("NFKD", (s or "").lower())
+    s = "".join(c for c in s if not unicodedata.combining(c)).replace("&", " et ")
+    return re.sub(r"[^a-z0-9]", "", s)
 
 
 def candidates(query: str, client: httpx.Client, types: bool = True) -> list[dict]:
@@ -48,33 +51,50 @@ def candidates(query: str, client: httpx.Client, types: bool = True) -> list[dic
     return out
 
 
-def search(name: str, client: httpx.Client | None = None) -> str | None:
-    """Identifiant TuneIn (sNNNN) de la radio dont le nom correspond le mieux."""
+def ranked(name: str, client: httpx.Client | None = None) -> list[str]:
+    """Identifiants TuneIn (sNNNN) qui correspondent au nom, du plus probable au moins probable.
+    « RIRE & CHANSONS » passe avant « RIRE ET CHANSONS SKETCHES » (webradio dérivée, sans grille)."""
     own = client is None
     c = client or _client()
     clean = re.sub(r"\(.*?\)", "", name).strip()
     short = " ".join(clean.split()[:2])
+    bare = re.sub(r"(?i)^radio\s+", "", clean)
+    seen, cands = set(), []
     try:
-        cands = []
-        for q, types in ((clean, True), (clean, False), (short, False)):
+        for q, types in ((clean, True), (clean, False), (bare, True), (short, False)):
+            if not q:
+                continue
             try:
-                cands = candidates(q, c, types)
+                got = candidates(q, c, types)
             except (httpx.HTTPError, ValueError):
-                cands = []
-            if cands:
+                got = []
+            for it in got:
+                if it["id"] not in seen:
+                    seen.add(it["id"])
+                    cands.append(it)
+            if len(cands) >= 8:
                 break
     finally:
         if own:
             c.close()
-    want, want_short = _norm(clean), _norm(short)
-    best = None
+    want = {_norm(clean), _norm(bare), "radio" + _norm(bare)}
+    want_short = _norm(short)
+    scored = []
     for i, it in enumerate(cands):
         t = re.sub(r"\b\d{2,3}([.,]\d)?\b", "", it["text"])  # « RTL 104.3 » → « RTL »
         nt = _norm(t)
-        score = 4 if nt == want else 3 if nt == want_short else 2 if (want in nt or nt in want) and nt else 0
-        if score and (not best or score > best[0] or (score == best[0] and i < best[2])):
-            best = (score, it["id"], i)
-    return best[1] if best else None
+        if not nt:
+            continue
+        score = 4 if nt in want else 3 if nt == want_short else 2 if any(w and (w in nt or nt in w) for w in want) else 0
+        if score:
+            scored.append((-score, len(nt), i, it["id"]))  # à score égal : le nom le plus court (la station mère)
+    return [x[3] for x in sorted(scored)]
+
+
+def search(name: str, client: httpx.Client | None = None) -> str | None:
+    """Identifiant TuneIn (sNNNN) de la radio dont le nom correspond le mieux."""
+    r = ranked(name, client)
+    return r[0] if r else None
 
 
 def _time(v, tz: ZoneInfo) -> float | None:

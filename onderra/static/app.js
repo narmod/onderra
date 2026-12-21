@@ -1009,6 +1009,7 @@ function route() {
   routeKey = key;
   const target = SCROLL[key] || 0;
   const v = $("#view");
+  v.dataset.view = name || "listen";
   if (!same) { v.innerHTML = '<div class="spinner"></div>'; window.scrollTo(0, 0); }
   else v.style.minHeight = v.offsetHeight + "px"; // même page (filtre changé) : pas de saut
   const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin, search: views.search }[name] || views.listen;
@@ -1077,7 +1078,7 @@ function nowCard(st) {
       ${on && on.hosts ? `<p>avec ${esc(on.hosts)}</p>` : on && on.subtitle ? `<p>${esc(on.subtitle)}</p>` : ""}
       ${on && np ? `<p class="np">♪ ${esc(np.title)}</p>` : ""}</div>
     ${on ? `<div class="nowc-time"><span>${hm(on.start)}</span><div class="bar"><i style="width:${pct}%"></i></div><span>${hm(on.end)}</span></div>` : ""}
-    ${st.next_show ? `<div class="nowc-next">Ensuite ${hm(st.next_show.start)} · ${esc(st.next_show.title)}</div>` : ""}
+    <div class="nowc-next">${st.next_show ? `Ensuite ${hm(st.next_show.start)} · ${esc(st.next_show.title)}` : "&nbsp;"}</div>
     <a class="nowc-grid" href="#/station/${encodeURIComponent(st.id)}">Grille ›</a></div>`;
 }
 function recItem(r) {
@@ -1114,7 +1115,9 @@ views.listen = async (v) => {
   }
   upcoming.sort((a, b) => a.start - b.start);
   const grid = () => HOME.mode === "cards" ? `<div class="nowgrid">${stations.map(nowCard).join("")}</div>` : `<div class="grid">${stations.map(stationCard).join("")}</div>`;
+  const side = resume.length || upcoming.length;
   v.innerHTML = `<div class="phead"><h1>${hello}</h1><p class="muted">${date}</p></div>
+    <div class="homewrap ${side ? "two" : ""}"><div class="hmain">
     <div class="hero">${on && on.image ? `<div class="logo img show" style="background-image:url('${esc(on.image)}')"><span class="mini-logo" style="background-image:url('${esc(heroSt.art || "")}')"></span></div>` : logo(heroSt)}<div style="min-width:0">
       <div class="k">${P.isLive() && P.cur.id === heroSt.id ? "En écoute" : "Reprendre"}</div>
       <h3>${esc(on ? on.title : heroSt.name)}</h3>
@@ -1124,17 +1127,18 @@ views.listen = async (v) => {
       <div class="row"><button class="btn small" data-play="${esc(heroSt.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
       ${on && heroSt.buffer?.first && heroSt.buffer.first <= on.start ? `<button class="btn ghost small" data-play-at="${esc(heroSt.id)}" data-at="${on.start}">⤺ Depuis le début</button>` : ""}</div>
     </div></div>
-    ${resume.length ? `<section class="section"><div class="section-head"><h2>Reprendre l'écoute</h2><span class="muted small">sur tous vos appareils</span></div>
-      <div class="list">${resume.slice(0, 4).map(resumeRow).join("")}</div></section>` : ""}
     <section class="section"><div class="section-head"><h2>En ce moment</h2>
       <div class="row" style="gap:10px"><div class="seg small-seg"><button class="${HOME.mode === "cards" ? "on" : ""}" data-homemode="cards" aria-label="Grandes cartes">▦</button><button class="${HOME.mode === "list" ? "on" : ""}" data-homemode="list" aria-label="Petites cartes">▤</button></div>
       <a class="link" href="#/explore">+ Ajouter</a></div></div>
       <div data-homegrid>${grid()}</div>
       ${hidden.length ? `<p class="muted hid-note">${hidden.length} radio${hidden.length > 1 ? "s" : ""} masquée${hidden.length > 1 ? "s" : ""} : ${hidden.map((s) => `<button class="link" data-stsettings="${esc(s.id)}">${esc(s.name)}</button>`).join(", ")}</p>` : ""}</section>
+    </div><aside class="hside">
+    ${resume.length ? `<section class="section"><div class="section-head"><h2>Reprendre l'écoute</h2><span class="muted small">sur tous vos appareils</span></div>
+      <div class="list">${resume.slice(0, 4).map(resumeRow).join("")}</div></section>` : ""}
     ${upcoming.length ? `<section class="section"><div class="section-head"><h2>Bientôt</h2><a class="link" href="#/guide">Grilles</a></div>
       <div class="list">${upcoming.slice(0, 6).map((u) => `<div class="item">${logo(u.station, "thumb")}<div class="txt"><b>${esc(u.title)}</b>
       <small>${esc(u.station.name)} · ${hm(u.start)}–${hm(u.end)}${u.record ? " · ⏺ enregistrée" : u.favorite ? " · préchargée" : ""}</small></div>
-      <div class="side">${dayLabel(u.start) === "aujourd'hui" ? "dans " + human(u.start - now()) : dayLabel(u.start)}</div></div>`).join("")}</div></section>` : ""}`;
+      <div class="side">${dayLabel(u.start) === "aujourd'hui" ? "dans " + human(u.start - now()) : dayLabel(u.start)}</div></div>`).join("")}</div></section>` : ""}</aside></div>`;
   viewTimer = setInterval(async () => {
     if (location.hash.replace(/^#\/?/, "") !== "" || document.hidden) return;
     try {
@@ -1336,6 +1340,7 @@ views.guide = async (v) => {
         <button class="icon-btn" data-stsettings="${esc(st.id)}" aria-label="Réglages de la station">${ICON.gear}</button></div>
         ${list ? `<div class="list">${list}</div>` : empty}</div>`;
     }).join("");
+    body = `<div class="gsts">${body}</div>`;
   } else if (GF.view === "day") {
     body = all.length ? `<div class="list">${all.map(([it, st]) => progBtn(it, st, { withStation: true })).join("")}</div>` : "";
   } else if (GF.view === "week") {

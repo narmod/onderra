@@ -341,6 +341,20 @@ class App:
                             a.result = f"{res} émissions" if isinstance(res, int) else str(res)
                         if isinstance(res, str):
                             log.warning("grille %s : %s", st["name"], res)
+                # les autres radios (liste générale, clé DAB+/FM) : grille cherchée une fois par jour, 3 à la fois
+                n_other = 0
+                for st in self.db.q("SELECT * FROM stations WHERE favorite=0"):
+                    if n_other >= 3 or sdr.unnamed(st.get("name")):
+                        continue
+                    if now - last_try.get(st["id"], 0) < 86400:
+                        continue
+                    if self.db.one("SELECT 1 FROM guide WHERE station_id=? AND end>? LIMIT 1", (st["id"], now)):
+                        continue
+                    last_try[st["id"]] = now
+                    n_other += 1
+                    with self._act("guide", f"Recherche d'une grille : {st['name']}") as a:
+                        res = sources.refresh_guide_status(self.db, st, self.settings())
+                        a.result = f"{res} émissions" if isinstance(res, int) else str(res)
                 if now - last_logo > 600:
                     last_logo = now
                     with self._act("art", "Logos, visuels d'émissions, photos d'animateurs"):
@@ -826,6 +840,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                               (sid, since))}
 
     # ------------------------------------------------------------ grilles
+    guide_asked: dict[str, float] = {}
+
     @app.get("/api/guide")
     def guide(day: str | None = None, station: str | None = None, days: int = 1, stations: str | None = None):
         """Grille de un ou plusieurs jours (31 max), pour une sélection de radios favorites."""
@@ -844,6 +860,14 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             if stations:
                 keep = set(stations.split(","))
                 sts = [x for x in sts if x["id"] in keep]
+        # une radio sans grille connue (radio de la clé, pas en favori…) : on la cherche à la demande
+        if background:
+            for st in sts:
+                if not db.one("SELECT 1 FROM guide WHERE station_id=? AND end>? LIMIT 1", (st["id"], time.time())):
+                    last = guide_asked.get(st["id"], 0)
+                    if time.time() - last > 6 * 3600:
+                        guide_asked[st["id"]] = time.time()
+                        threading.Thread(target=sources.refresh_guide_status, args=(db, st, core.settings()), daemon=True).start()
         from .recorder import occurrences
         out = []
         for st in sts:

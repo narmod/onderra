@@ -18,7 +18,8 @@ WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 # nom de radio (minuscules) → page myTuner
 KNOWN = {"rtl": "https://mytuner-radio.com/fr/radio/radio-rtl-direct-408797/",
          "rtl2": "https://mytuner-radio.com/fr/radio/radio-rtl-2-direct-407798/",
-         "rtl 2": "https://mytuner-radio.com/fr/radio/radio-rtl-2-direct-407798/"}
+         "rtl 2": "https://mytuner-radio.com/fr/radio/radio-rtl-2-direct-407798/",
+         "nostalgie": "https://mytuner-radio.com/fr/radio/radio-nostalgie-410610/"}
 BASE = "https://mytuner-radio.com"
 LAST_PAGE: dict[str, str] = {}   # dernière page lue (pour le logo de la radio)
 
@@ -107,18 +108,35 @@ def slug_name(slug: str) -> str:
     return s.replace("-", " ")
 
 
-def discover(name: str, log=None) -> str | None:
-    """Cherche la page myTuner d'une radio : recherche du site, puis « stations connexes » des pages connues."""
+def discover(name: str, log=None, db=None) -> str | None:
+    """Cherche la page myTuner d'une radio. Le site n'a plus de page de recherche (404) : on suit les
+    « stations connexes » des pages françaises déjà connues, de proche en proche, et on garde l'index
+    (nom → page) en mémoire d'une fois sur l'autre (kv mytuner_index), 40 pages lues au plus par appel."""
     from .multisource import same_radio
-    from urllib.parse import quote
     known = guess(name)
     if known:
         return known
-    pages = [f"{BASE}/fr/search/?q={quote(name)}", f"{BASE}/fr/recherche/?q={quote(name)}"] + sorted(set(KNOWN.values()))
-    seen = set()
+    idx = (db.get("mytuner_index") if db else None) or {"pages": {}, "todo": sorted(set(KNOWN.values())), "done": []}
+
+    def lookup():
+        for nm, url in idx["pages"].items():
+            if same_radio(nm, name):
+                return url
+        return None
+
+    hit = lookup()
+    if hit:
+        return hit
+    done = set(idx["done"])
+    budget = 40
     with httpx.Client(timeout=15, follow_redirects=True,
                       headers={"User-Agent": webgrids.UA, "Accept-Language": "fr-FR,fr;q=0.9"}) as c:
-        for page in pages:
+        while idx["todo"] and budget > 0:
+            page = idx["todo"].pop(0)
+            if page in done:
+                continue
+            done.add(page)
+            budget -= 1
             try:
                 r = c.get(page)
             except httpx.HTTPError as e:
@@ -126,15 +144,19 @@ def discover(name: str, log=None) -> str | None:
                     log(f"myTuner {page} : {e.__class__.__name__}")
                 continue
             if r.status_code >= 400:
-                if log:
-                    log(f"myTuner {page} : {r.status_code}")
                 continue
-            if "/fr/radio/" in str(r.url) and same_radio(slug_name(str(r.url).rstrip("/").rsplit("/", 1)[-1].rsplit("-", 1)[0]), name):
-                return str(r.url)
             for path, slug, _id in LINK.findall(r.text):
-                if path in seen:
-                    continue
-                seen.add(path)
-                if same_radio(slug_name(slug), name):
-                    return BASE + path
-    return None
+                url = BASE + path
+                idx["pages"].setdefault(slug_name(slug), url)
+                if url not in done and url not in idx["todo"]:
+                    idx["todo"].append(url)
+            hit = lookup()
+            if hit:
+                break
+    idx["done"] = sorted(done)[-3000:]
+    idx["todo"] = idx["todo"][:3000]
+    if db:
+        db.set("mytuner_index", idx)
+    if not hit and log:
+        log(f"pas trouvée parmi {len(idx['pages'])} radios myTuner connues")
+    return hit
