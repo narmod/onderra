@@ -945,6 +945,11 @@ function filterBar(c) {
   const groups = c.groups || [];
   const pills = [];
   for (const g of groups) {
+    if (g.allToggle) {  // radios : tout coché = pas de pastille ; rien = une pastille « Aucune radio »
+      if (!g.value.length) pills.push(`<button class="fpill" data-fpill="${c.id}|${g.key}|">${esc(g.none || "Aucune")}<i>×</i></button>`);
+      else if (g.value.length < g.options.length) for (const v of g.value) { const o = g.options.find((x) => x[0] === v); if (o) pills.push(`<button class="fpill" data-fpill="${c.id}|${g.key}|${esc(v)}">${o[2] || esc(o[1])}<i>×</i></button>`); }
+      continue;
+    }
     const vals = g.multi ? g.value : g.value !== g.def ? [g.value] : [];
     for (const v of vals) {
       const o = g.options.find((x) => x[0] === v); if (!o) continue;
@@ -959,14 +964,16 @@ function filterBar(c) {
 }
 function fSet(id, k, v) {
   const c = FB[id], g = c && (c.groups || []).find((x) => x.key === k); if (!g) return;
-  const nv = g.multi ? (v === "" ? [] : g.value.includes(v) ? g.value.filter((x) => x !== v) : [...g.value, v]) : (g.value === v && g.def != null ? g.def : v);
+  const all = g.options.map((o) => o[0]);
+  const nv = g.allToggle ? (v === "" ? (g.value.length === all.length ? [] : all) : g.value.includes(v) ? g.value.filter((x) => x !== v) : [...g.value, v])
+    : g.multi ? (v === "" ? [] : g.value.includes(v) ? g.value.filter((x) => x !== v) : [...g.value, v]) : (g.value === v && g.def != null ? g.def : v);
   g.value = nv; c.set(k, nv);
 }
 function openFilters(id) {
   const draw = () => {
     const c = FB[id];
     return `<h3>Filtres</h3>${(c.groups || []).map((g) => `<div class="field"><label>${g.label}${g.multi ? ' <small class="muted">· plusieurs choix possibles</small>' : ""}</label>
-      <div class="chips wrap">${g.multi ? `<button class="chip ${g.value.length ? "" : "on"}" data-sheet-act="f|${g.key}|">${g.all || "Toutes"}</button>` : ""}${g.options.map((o) => {
+      <div class="chips wrap">${g.multi ? `<button class="chip ${(g.allToggle ? g.value.length === g.options.length : !g.value.length) ? "on" : ""}" data-sheet-act="f|${g.key}|">${g.all || "Toutes"}</button>` : ""}${g.options.map((o) => {
         const on = g.multi ? g.value.includes(o[0]) : g.value === o[0];
         return `<button class="chip ${o[2] ? "stchip" : ""} ${on ? "on" : ""}" data-sheet-act="f|${g.key}|${esc(o[0])}">${o[2] || esc(o[1])}</button>`;
       }).join("")}</div></div>`).join("")}
@@ -1144,6 +1151,7 @@ const THEMES = ["Info", "Musique", "Culture", "Société", "Sport", "Humour", "S
 const GF = Object.assign({ view: "day", date: null, stations: [], themes: [], status: "all", sort: "station", q: "" },
   JSON.parse(localStorage.getItem("guideF") || "{}"));
 GF.date = null; // on revient toujours sur aujourd'hui
+if (!localStorage.getItem("guideSelV2")) { if (!GF.stations || !GF.stations.length) GF.stations = null; localStorage.setItem("guideSelV2", "1"); }
 GF.hourOff = 0;
 if (!localStorage.getItem("guideNowV1")) { GF.view = "now"; localStorage.setItem("guideNowV1", "1"); }
 const TL_H = 8, TL_PX = 220; // frise : 8 h affichées par écran, 220 px par heure
@@ -1282,9 +1290,9 @@ views.guide = async (v) => {
   const stations = await api("stations");
   S.stations = stations;
   const favs = stations.filter((s) => s.favorite);
-  GF.stations = GF.stations.filter((id) => favs.some((s) => s.id === id));
+  if (GF.stations) GF.stations = GF.stations.filter((id) => favs.some((s) => s.id === id));
   const r = guideRange();
-  const sel = GF.stations.length ? GF.stations : favs.map((s) => s.id);
+  const sel = GF.stations || favs.map((s) => s.id);
   const g = sel.length ? await api(`guide?day=${isoDate(r.from)}&days=${r.days}&stations=${encodeURIComponent(sel.join(","))}`) : { stations: [] };
   const t = now();
   const all = []; // [it, st]
@@ -1303,17 +1311,18 @@ views.guide = async (v) => {
     segExtra: `<div class="gnav"><button class="icon-btn" data-gshift="-1" aria-label="Précédent">‹</button><button class="glabel" data-gtoday>${esc(guideLabel(r))}</button><button class="icon-btn" data-gshift="1" aria-label="Suivant">›</button></div>`,
     search: GF.q, searchPh: "Une émission, un animateur…",
     groups: [
-      { key: "stations", label: "Radios", multi: true, value: GF.stations, all: "Toutes mes radios", options: favs.map((s) => [s.id, s.name, `${logo(s, "cl")}${esc(s.name)}`]) },
+      { key: "stations", label: "Radios", multi: true, allToggle: true, value: sel, all: "Toutes mes radios", none: "Aucune radio", options: favs.map((s) => [s.id, s.name, `${logo(s, "cl")}${esc(s.name)}`]) },
       { key: "themes", label: "Thèmes", multi: true, value: GF.themes, all: "Tous", options: THEMES.map((k) => [k, k]) },
       { key: "status", label: "Afficher", value: GF.status, def: "all", options: statusOpts },
       ...(GF.view === "day" ? [{ key: "sort", label: "Classer", value: GF.sort, def: "station", options: [["station", "Par radio"], ["time", "Par heure"]] }] : []),
     ],
-    set: (k, val) => { GF[k] = val; saveGF(); }, onSeg: (k) => { GF.view = k; saveGF(); }, onQ: (q) => { GF.q = q; },
-    reset: () => { GF.stations = []; GF.themes = []; GF.status = "all"; GF.sort = "station"; GF.q = ""; saveGF(); }, refresh: route,
+    set: (k, val) => { GF[k] = k === "stations" && val.length === favs.length ? null : val; saveGF(); }, onSeg: (k) => { GF.view = k; saveGF(); }, onQ: (q) => { GF.q = q; },
+    reset: () => { GF.stations = null; GF.themes = []; GF.status = "all"; GF.sort = "station"; GF.q = ""; saveGF(); }, refresh: route,
   });
 
   let body = "";
   if (!favs.length) body = `<div class="empty"><b>Aucune radio favorite</b>Ajoutez des radios en favori pour voir leurs grilles.</div>`;
+  else if (!sel.length) body = `<div class="empty"><b>Aucune radio choisie</b>Ouvrez « Filtres » pour choisir les radios à afficher, ou <button class="link" data-fpill="guide|stations|" style="color:var(--accent)">toutes les afficher</button>.</div>`;
   else if (GF.view === "now") body = timeline(g, stations);
   else if (GF.view === "day" && GF.sort === "station") {
     body = per.map(({ st, items, total }) => {
@@ -2488,7 +2497,6 @@ function bind() {
     if ((b = t.closest("[data-gtoday]"))) { GF.date = null; GF.hourOff = 0; route(); return; }
     if ((b = t.closest("[data-wkst]"))) { GF.weekSt = b.dataset.wkst; saveGF(); route(); return; }
     if ((b = t.closest("[data-gopen]"))) { GF.view = "day"; GF.date = b.dataset.gopen; saveGF(); route(); return; }
-    if ((b = t.closest("[data-gst]"))) { const id = b.dataset.gst; GF.stations = !id ? [] : GF.stations.includes(id) ? GF.stations.filter((x) => x !== id) : [...GF.stations, id]; saveGF(); route(); return; }
     if ((b = t.closest("[data-gth]"))) { const k = b.dataset.gth; GF.themes = !k ? [] : GF.themes.includes(k) ? GF.themes.filter((x) => x !== k) : [...GF.themes, k]; saveGF(); route(); return; }
     if ((b = t.closest("[data-greset]"))) { GF.themes = []; GF.status = "all"; GF.q = ""; saveGF(); route(); return; }
     if ((b = t.closest("[data-prog]"))) { progSheet(JSON.parse(b.dataset.prog)); return; }
