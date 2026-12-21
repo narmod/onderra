@@ -60,6 +60,7 @@ class Tuner:
     run: int = 0
     csv_pos: int = 0
     base: float | None = None      # heure murale correspondant au temps 0 du run
+    meta_events: list = field(default_factory=list)  # (heure, clé, valeur) des métadonnées ICY reçues
     pending_disc: bool = False
     started: float = 0.0
     fails: int = 0
@@ -92,12 +93,37 @@ class Tuner:
             if url.startswith("dab://"):
                 from . import dab
                 url = dab.resolve(url, dab_base())
-            cmd = ffmpeg_command(url, self.dir, self.run, self.kbps)
+            cmd = ffmpeg_command(url, self.dir, self.run, self.kbps, meta=url.startswith("http"))
         log.info("tuner %s start: %s", self.station_id, self.url)
-        err = open(self.stderr_path, "ab")
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=err, start_new_session=True)
-        err.close()
+        if "+level+verbose" in cmd:
+            # flux internet : ffmpeg signale chaque changement de métadonnées ICY (titre, marqueurs de pub des régies) ;
+            # on les note avec l'heure, le reste (avertissements, erreurs) va dans ffmpeg.log comme avant
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.PIPE, start_new_session=True)
+            threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True).start()
+        else:
+            err = open(self.stderr_path, "ab")
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=err, start_new_session=True)
+            err.close()
+
+    def _read_stderr(self, proc) -> None:
+        try:
+            with open(self.stderr_path, "ab") as out:
+                for raw in proc.stderr:
+                    line = raw.decode("utf-8", "replace").rstrip()
+                    m = META_RE.search(line)
+                    if m:
+                        self.meta_events.append((time.time(), m.group(1).strip()[:60], m.group(2).strip()[:300]))
+                        del self.meta_events[:-500]
+                        continue
+                    lv = LEVEL_RE.match(line)
+                    if lv and lv.group(1) in ("verbose", "debug", "trace", "info"):
+                        continue
+                    out.write((LEVEL_RE.sub("", line) + "\n").encode())
+                    out.flush()
+        except Exception:  # pragma: no cover
+            pass
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -152,11 +178,15 @@ class Tuner:
         return out
 
 
-def ffmpeg_command(url: str, out_dir: Path, run: int, kbps: int) -> list[str]:
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
+META_RE = re.compile(r"Metadata update for ([^:]+): (.*)$")
+LEVEL_RE = re.compile(r"^(?:\[[^\]]*\] )*?\[(trace|debug|verbose|info|warning|error|fatal|panic)\] ")
+
+
+def ffmpeg_command(url: str, out_dir: Path, run: int, kbps: int, meta: bool = False) -> list[str]:
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "+level+verbose" if meta else "warning",
            "-user_agent", USER_AGENT]
     if url.startswith("http"):
-        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1",
+        cmd += ["-icy", "1", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1",
                 "-reconnect_delay_max", "15", "-rw_timeout", "20000000"]
     cmd += ["-i", url, "-vn", "-map", "0:a:0",
             "-c:a", "aac", "-b:a", f"{kbps}k", "-ar", "48000", "-ac", "2",
@@ -460,6 +490,10 @@ class TunerManager:
             self.cleanup(now)
 
     def collect(self, t: Tuner) -> int:
+        if t.meta_events:  # métadonnées du flux (titres, marqueurs de pub) : gardées 10 jours
+            ev, t.meta_events[:] = list(t.meta_events), []
+            self.db.many("INSERT INTO stream_meta(station_id,at,k,v) VALUES(?,?,?,?)",
+                         [(t.station_id, a, k, v) for a, k, v in ev])
         new = t.read_new_segments()
         if not new:
             return 0

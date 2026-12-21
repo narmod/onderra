@@ -626,3 +626,4 @@ body[data-mode="light"] .hero { box-shadow: 0 10px 30px rgba(0,0,0,.06); }
 @media (max-width: 480px) { .clock { display: none; } .top-right { gap: 4px; } .fseg button { padding: 6px 11px; } }
 /* lecteur : la rangée d'actions ne doit jamais être écrasée quand le contenu dépasse l'écran */
 .player-actions, .player-meta, .timeline, .controls, #lineup, #nowinfo, #zap { flex-shrink: 0; }
+.item .acts button.btn { width: auto; height: auto; padding: 6px 12px; color: var(--text); }

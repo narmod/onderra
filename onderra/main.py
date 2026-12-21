@@ -37,6 +37,8 @@ DEFAULTS = {
     "demand_minutes": 60,       # tampon des autres stations écoutées
     "buffer_disk": True,        # tampon sur le disque de /data : le retour en arrière survit aux redémarrages
     "backup_keep": 14,          # sauvegardes de nuit de la base gardées (data/sauvegardes)
+    "ad_cut": True,             # coupe-pub à la fin des enregistrements (marqueurs des régies, jingles appris)
+    "ad_keep_days": 7,          # original gardé N jours après la coupe (pour remettre une coupure)
     "sport_on_air": True,       # sport en direct : écouter par l'antenne (DAB+/FM) si la radio y est captée
     "source_priority": {"listen": ["web", "dab", "fm"], "record": ["web", "dab", "fm"], "sport": ["fm", "dab", "web"]},  # Admin › Priorité des flux
     "linger_minutes": 10,       # récepteur gardé actif après l'écoute (zapping)
@@ -69,6 +71,8 @@ class App:
         self.buffer_dir = data / "buffer" if disk else Path(os.environ.get("BUFFER_DIR") or data / "buffer")
         self.tuners = TunerManager(self.db, self.buffer_dir, self.settings)
         self.recorder = Recorder(self.db, self.tuners, data / "recordings", self.settings)
+        self.recorder.after_export = self.ad_process
+        self.ad_lock = threading.Lock()
         self.recorder.notify = self.notify
         self.poddl = poddl.Downloader(self.db, data / "podcasts")
         self._stop = threading.Event()
@@ -96,8 +100,8 @@ class App:
     # tâches de fond : grilles, podcasts, titres en cours
     def start(self) -> None:
         gone = [g for g in self.db.q("SELECT station_id, seq, file FROM segments") if not (self.tuners.root / g["file"]).exists()]
-        for g in gone:
-            self.db.x("DELETE FROM segments WHERE station_id=? AND seq=?", (g["station_id"], g["seq"]))
+        if gone:
+            self.db.many("DELETE FROM segments WHERE station_id=? AND seq=?", [(g["station_id"], g["seq"]) for g in gone])
         if gone:
             log.info("%d segments du tampon disparus au redémarrage (retirés de l'index)", len(gone))
         # logos HD : les logos Wikimedia passent de 256 à 512 px (copie locale refaite au prochain passage)
@@ -157,6 +161,74 @@ class App:
                 del app.history[:-50]
                 return False
         return _Ctx()
+
+    # ------------------------------------------------------------ coupe-pub
+    def ad_dir(self) -> Path:
+        return self.data / "adcut"
+
+    def ad_process(self, rid: int, detect: bool = True, cuts: list | None = None) -> dict | None:
+        """Repère les pubs d'un enregistrement (si detect) et refait la version sans pub depuis l'original."""
+        from . import adcut
+        with self.ad_lock:
+            r = self.db.one("SELECT * FROM recordings WHERE id=? AND status='done'", (rid,))
+            if not r or not r["file"]:
+                return None
+            if detect and not self.settings().get("ad_cut", True) and cuts is None:
+                return None
+            orig = r["file_orig"] or r["file"]
+            src = self.recorder.dir / orig
+            if not src.exists():
+                self.db.x("UPDATE recordings SET ads_state=? WHERE id=?", ("error : original effacé, coupures figées", rid))
+                return self.db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+            self.db.x("UPDATE recordings SET ads_state='en cours' WHERE id=?", (rid,))
+            with self._act(f"adcut{rid}", f"Coupe-pub : {r['title']}") as act:
+                try:
+                    old = json.loads(r["ads"]) if r["ads"] else []
+                    if cuts is None:
+                        cuts = old
+                    if detect:
+                        keep = [c for c in cuts if c.get("source") == "à la main"]
+                        ev = self.db.q("SELECT at, k, v FROM stream_meta WHERE station_id=? AND at>=? AND at<=? ORDER BY at",
+                                       (r["station_id"], r["start"] - 5, r["end"] + 5))
+                        found = adcut.icy_breaks(ev, r["start"], r["end"])
+                        tpls = self.db.q("SELECT * FROM ad_jingles WHERE station_id=?", (r["station_id"],))
+                        found += adcut.jingle_breaks(src, tpls, self.ad_dir())
+                        # une coupure retirée à la main reste retirée si on relance la recherche
+                        off = [(c["start"], c["end"]) for c in old if not c.get("on")]
+                        for c in found:
+                            if any(abs(c["start"] - a) < 10 and abs(c["end"] - b) < 10 for a, b in off):
+                                c["on"] = False
+                        cuts = adcut.merge(keep + found)
+                    cuts = [{**c, "start": float(c["start"]), "end": float(c["end"])} for c in cuts]
+                    s = adcut.summary(cuts)
+                    stem = orig.rsplit(".", 1)[0]
+                    dst_name = f"{stem}-sanspub.m4a"
+                    dst = self.recorder.dir / dst_name
+                    if s["count"] and adcut.cut(src, dst, cuts, int(self.settings()["record_kbps"]), r["title"]):
+                        self.db.x("UPDATE recordings SET file=?, file_orig=?, size=?, ads=?, ads_state=? WHERE id=?",
+                                  (dst_name, orig, dst.stat().st_size, adcut.dumps(cuts),
+                                   f"done : {s['count']} pub(s), {round(s['seconds'] / 60, 1)} min", rid))
+                        act.result = f"{s['count']} pub(s) coupée(s)"
+                    else:
+                        if r["file_orig"]:  # plus rien à couper : on revient à l'original
+                            dst.unlink(missing_ok=True)
+                        self.db.x("UPDATE recordings SET file=?, file_orig=NULL, size=?, ads=?, ads_state=? WHERE id=?",
+                                  (orig, src.stat().st_size, adcut.dumps(cuts) if cuts else None,
+                                   "done : aucune pub repérée" if not cuts else "done : coupures remises", rid))
+                        act.result = "aucune pub" if not cuts else "coupures remises"
+                except Exception as e:  # pragma: no cover
+                    log.exception("coupe-pub %s", rid)
+                    self.db.x("UPDATE recordings SET ads_state=? WHERE id=?", (f"error : {e}"[:200], rid))
+            return self.db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+
+    def ad_cleanup(self) -> None:
+        """Originaux effacés après quelques jours ; métadonnées des flux gardées 10 jours."""
+        days = float(self.settings().get("ad_keep_days", 7))
+        for r in self.db.q("SELECT id, file_orig FROM recordings WHERE file_orig IS NOT NULL AND end<?",
+                           (time.time() - days * 86400,)):
+            (self.recorder.dir / r["file_orig"]).unlink(missing_ok=True)
+            self.db.x("UPDATE recordings SET file_orig=NULL WHERE id=?", (r["id"],))
+        self.db.x("DELETE FROM stream_meta WHERE at<?", (time.time() - 10 * 86400,))
 
     def nightly_backup(self) -> str | None:
         """Copie de la base (radios, réglages, programmations, grilles) chaque nuit, N dernières gardées."""
@@ -280,6 +352,7 @@ class App:
                 day = time.strftime("%Y%m%d")
                 if day != last_backup_day and time.localtime().tm_hour >= 4:
                     last_backup_day = day
+                    self.ad_cleanup()
                     with self._act("backup", "Sauvegarde de nuit de la base") as a:
                         a.result = self.nightly_backup() or "déjà faite"
                 if now - last_sync > 300 and getattr(self, "sync_sources", None):
@@ -1536,8 +1609,11 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                     "LEFT JOIN stations s ON s.id=r.station_id ORDER BY r.start DESC LIMIT 500")
         prog = {p["item"]: p for p in db.q("SELECT * FROM progress WHERE item LIKE 'rec:%'")}
         health = db.get("source_health", {}) or {}
+        from . import adcut
         for r in rows:
             r["progress"] = prog.get(f"rec:{r['id']}")
+            r["ads_summary"] = adcut.summary(json.loads(r["ads"])) if r.get("ads") else None
+            r.pop("ads", None)
             h = health.get(r["station_id"])
             r["warning"] = h["error"] if r["status"] == "scheduled" and h and h.get("error") else None
         return rows
@@ -1560,6 +1636,92 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         core.recorder.tick()
         return db.one("SELECT * FROM recordings WHERE id=?", (rid,))
 
+    # ------------------------------------------------------------ coupe-pub
+    def rec_or_404(rid: int) -> dict:
+        r = db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+        if not r:
+            raise HTTPException(404, "enregistrement inconnu")
+        return r
+
+    @app.get("/api/recordings/{rid}/ads")
+    def get_ads(rid: int):
+        from . import adcut
+        r = rec_or_404(rid)
+        cuts = json.loads(r["ads"]) if r["ads"] else []
+        return {"cuts": cuts, "state": r["ads_state"], "summary": adcut.summary(cuts),
+                "editable": bool(r["file_orig"]) or not any(c.get("on") for c in cuts),
+                "jingles": db.q("SELECT id, kind, hits, created FROM ad_jingles WHERE station_id=? ORDER BY created", (r["station_id"],)),
+                "keep_days": core.settings().get("ad_keep_days", 7)}
+
+    def _ad_bg(fn, *args, **kw):
+        threading.Thread(target=fn, args=args, kwargs=kw, daemon=True).start()
+
+    @app.put("/api/recordings/{rid}/ads")
+    def put_ads(rid: int, body: dict = Body(...)):
+        r = rec_or_404(rid)
+        if r["status"] != "done":
+            raise HTTPException(409, "enregistrement pas terminé")
+        if any(c.get("on") for c in json.loads(r["ads"] or "[]")) and not r["file_orig"]:
+            raise HTTPException(409, "l'original n'est plus gardé : coupures figées")
+        dur = r["end"] - r["start"]
+        cuts = []
+        for c in body.get("cuts") or []:
+            a, b = float(c["start"]), float(c["end"])
+            if not 0 <= a < b <= dur + 60:
+                raise HTTPException(400, "coupure hors de l'enregistrement")
+            cuts.append({"start": a, "end": b, "source": c.get("source") or "à la main", "on": bool(c.get("on", True))})
+        db.x("UPDATE recordings SET ads_state='en cours' WHERE id=?", (rid,))
+        _ad_bg(core.ad_process, rid, detect=False, cuts=cuts)
+        return {"ok": True}
+
+    @app.post("/api/recordings/{rid}/ads/detect")
+    def detect_ads(rid: int):
+        r = rec_or_404(rid)
+        if r["status"] != "done":
+            raise HTTPException(409, "enregistrement pas terminé")
+        db.x("UPDATE recordings SET ads_state='en cours' WHERE id=?", (rid,))
+        _ad_bg(core.ad_process, rid, detect=True, cuts=json.loads(r["ads"]) if r["ads"] else [])
+        return {"ok": True}
+
+    @app.post("/api/recordings/{rid}/ads/learn")
+    def learn_ad(rid: int, body: dict = Body(...)):
+        """Une page de pub marquée à la main : on la coupe, on apprend ses jingles, on cherche ailleurs."""
+        from . import adcut
+        r = rec_or_404(rid)
+        if r["status"] != "done":
+            raise HTTPException(409, "enregistrement pas terminé")
+        cuts = json.loads(r["ads"]) if r["ads"] else []
+        a, b = sorted((float(body["start"]), float(body["end"])))
+        if body.get("in_cut", True) and r["file_orig"]:  # positions lues dans la version sans pub
+            a, b = adcut.to_original(a, cuts), adcut.to_original(b, cuts)
+        if not 5 <= b - a <= 15 * 60:
+            raise HTTPException(400, "une page de pub dure de 5 s à 15 min : marquez le début puis la fin")
+        src = core.recorder.dir / (r["file_orig"] or r["file"])
+        learned = adcut.learn(src, a, b, core.ad_dir(), r["station_id"])
+        for t in learned:
+            db.x("INSERT INTO ad_jingles(station_id,kind,file,offset,rec_id,created) VALUES(?,?,?,?,?,?)",
+                 (r["station_id"], t["kind"], t["file"], t["offset"], rid, time.time()))
+        cuts.append({"start": a, "end": b, "source": "à la main", "on": True})
+
+        def run():
+            core.ad_process(rid, detect=True, cuts=cuts)
+            # les autres enregistrements de la radio encore modifiables profitent tout de suite de l'empreinte
+            for o in db.q("SELECT id, ads, file_orig FROM recordings WHERE station_id=? AND status='done' AND id<>? "
+                          "ORDER BY start DESC LIMIT 30", (r["station_id"], rid)):
+                if o["file_orig"] or not any(c.get("on") for c in json.loads(o["ads"] or "[]")):
+                    core.ad_process(o["id"], detect=True, cuts=json.loads(o["ads"]) if o["ads"] else [])
+        db.x("UPDATE recordings SET ads_state='en cours' WHERE id=?", (rid,))
+        _ad_bg(run)
+        return {"ok": True, "learned": len(learned), "start": a, "end": b}
+
+    @app.delete("/api/adcut/jingles/{jid}")
+    def forget_jingle(jid: int):
+        j = db.one("SELECT file FROM ad_jingles WHERE id=?", (jid,))
+        if j:
+            (core.ad_dir() / j["file"]).unlink(missing_ok=True)
+            db.x("DELETE FROM ad_jingles WHERE id=?", (jid,))
+        return {"ok": True}
+
     @app.patch("/api/recordings/{rid}")
     def patch_recording(rid: int, patch: dict = Body(...)):
         if "title" in patch:
@@ -1575,11 +1737,12 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/recordings/{rid}/audio")
-    def rec_audio(rid: int, token: str | None = None):
-        r = db.one("SELECT file, title FROM recordings WHERE id=? AND status='done'", (rid,))
+    def rec_audio(rid: int, token: str | None = None, orig: bool = False):
+        r = db.one("SELECT file, file_orig, title FROM recordings WHERE id=? AND status='done'", (rid,))
         if not r:
             raise HTTPException(404)
-        return FileResponse(core.data / "recordings" / r["file"], media_type="audio/mp4",
+        f = r["file_orig"] if orig and r["file_orig"] else r["file"]
+        return FileResponse(core.data / "recordings" / f, media_type="audio/mp4",
                             filename=f"{r['title']}.m4a"[:120])
 
     @app.get("/feed/{token}/recordings.xml")

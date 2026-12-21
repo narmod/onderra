@@ -43,6 +43,7 @@ class Recorder:
         self._stop = threading.Event()
         self.busy = threading.Lock()
         self.notify = None  # fonction (titre, message) : prévient sur le téléphone (Home Assistant)
+        self.after_export = None  # fonction (id) : coupe-pub, lancée après un export réussi
 
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.settings()["timezone"])
@@ -154,6 +155,8 @@ class Recorder:
 
     def export(self, rec_id: int) -> dict:
         out = self._export(rec_id)
+        if out and out["status"] == "done" and self.after_export:
+            threading.Thread(target=self.after_export, args=(rec_id,), daemon=True).start()
         try:
             if self.notify and out and (out["status"] == "failed" or out.get("error")):
                 st = self.db.one("SELECT name FROM stations WHERE id=?", (out["station_id"],))
@@ -227,9 +230,10 @@ class Recorder:
 
     def delete(self, rec_id: int) -> None:
         shutil.rmtree(self.parts_dir(rec_id), ignore_errors=True)
-        r = self.db.one("SELECT file FROM recordings WHERE id=?", (rec_id,))
-        if r and r["file"]:
-            (self.dir / r["file"]).unlink(missing_ok=True)
+        r = self.db.one("SELECT file, file_orig FROM recordings WHERE id=?", (rec_id,))
+        for f in (r["file"], r["file_orig"]) if r else ():
+            if f:
+                (self.dir / f).unlink(missing_ok=True)
         self.db.x("DELETE FROM recordings WHERE id=?", (rec_id,))
         self.db.x("DELETE FROM progress WHERE item=?", (f"rec:{rec_id}",))
 

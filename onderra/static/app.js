@@ -476,6 +476,9 @@ const P = {
     const nsrc = live && c.station && c.station.sources ? c.station.sources.length : 0;
     $("[data-act=source]").classList.toggle("hidden", nsrc < 2);
     $("[data-act=speed]").classList.toggle("hidden", live);
+    const isRec = !live && c.kind === "rec" && /^rec:\d+$/.test(c.key || "");
+    $("[data-act=admark]").classList.toggle("hidden", !isRec);
+    $("[data-act=admark]").textContent = isRec && this.adA != null && this.adKey === c.key ? `✂ Fin de la pub (début ${dur(this.adA)})` : "✂ Marquer une pub";
     $("[data-act=speed]").textContent = this.speed + "×";
     $("[data-act=showstart]").classList.toggle("hidden", !live || !show || !this.buf?.first || show.start < this.buf.first - 5);
     $("[data-act=sleep]").textContent = this.sleepAt ? `☾ ${Math.ceil((this.sleepAt - now()) / 60)} min` : "☾ Minuterie · réveil";
@@ -743,6 +746,7 @@ async function playerAction(act) {
   }
   if (act === "sleep") return sleepSheet();
   if (act === "share") return shareSheet();
+  if (act === "admark") return adMark();
   if (act === "recalways") {
     const s = c && P.isLive() ? P.onAir(now()) : null;
     if (!s) return toast("Pas d'émission connue en ce moment : ajoutez-la depuis la grille de la radio");
@@ -828,6 +832,67 @@ async function openAlarms() {
       if (act.startsWith("del:")) { alarms.splice(+act.slice(4), 1); await save(card); toast("Réveil supprimé"); }
     } catch (e) { toast(e.message); }
   }, (card) => card.addEventListener("click", (e) => { const d = e.target.closest("[data-day]"); if (d) d.classList.toggle("on"); }));
+}
+
+// ---- coupe-pub
+async function adMark() {
+  const c = P.cur; if (!c || c.kind !== "rec") return;
+  const t = audio().currentTime;
+  if (P.adA == null || P.adKey !== c.key) {
+    P.adA = t; P.adKey = c.key; P.render();
+    return toast("Début de la pub noté : laissez passer la pub, puis touchez « Fin de la pub »");
+  }
+  const a = P.adA; P.adA = null; P.render();
+  if (t - a < 5) return toast("Marquez la fin après la pub (au moins 5 s après le début)");
+  try {
+    const r = await api(`recordings/${c.key.slice(4)}/ads/learn`, { method: "POST", body: { start: a, end: t, in_cut: true } });
+    toast(r.learned ? "Pub coupée et jingles appris : Onderra les cherche dans les autres enregistrements de la radio" : "Pub coupée (pas de jingle net autour : marquez-en une autre)");
+  } catch (e) { toast(e.message); }
+}
+const clock = (sec) => dur(sec);
+async function adsSheet(rid) {
+  let d;
+  try { d = await api(`recordings/${rid}/ads`); } catch (e) { return toast(e.message); }
+  const cuts = d.cuts.map((c) => ({ ...c }));
+  const draw = () => `<h3>Coupe-pub</h3>
+    <p class="muted" style="margin-top:-4px">${d.state === "en cours" ? "Recherche et coupe en cours…" : d.summary.count ? `${d.summary.count} page${d.summary.count > 1 ? "s" : ""} de pub coupée${d.summary.count > 1 ? "s" : ""}, ${human(d.summary.seconds)} en moins.` : "Aucune pub coupée dans cet enregistrement."}
+      ${d.editable ? `L'original est gardé ${d.keep_days} jours : chaque coupure peut être remise.` : "L'original n'est plus gardé : coupures figées."}</p>
+    ${cuts.length ? `<div class="list" style="margin:10px 0 14px">${cuts.map((c, i) => `<div class="item"><div class="txt"><b style="${c.on ? "" : "text-decoration:line-through;opacity:.6"}">${clock(c.start)} → ${clock(c.end)} · ${human(c.end - c.start)}</b>
+      <small>${esc(c.source)}${c.score ? ` · ressemblance ${Math.round(c.score * 100)} %` : ""}${c.on ? "" : " · remise"}</small></div>
+      <div class="acts"><button data-sheet-act="hear:${i}" aria-label="Écouter ce passage">${ICON.play}</button>${d.editable ? `<button class="btn ghost small" data-sheet-act="tog:${i}">${c.on ? "Remettre" : "Couper"}</button>` : ""}</div></div>`).join("")}</div>` : ""}
+    ${d.editable && cuts.some((c, i) => c.on !== d.cuts[i].on) ? `<div class="row" style="justify-content:flex-end;margin-bottom:12px"><button class="btn" data-sheet-act="apply">Appliquer</button></div>` : ""}
+    <div class="hint" style="margin-bottom:10px"><b>Apprendre une pub</b> : écoutez l'enregistrement et, dans le lecteur, touchez « ✂ Marquer une pub » au début de la page de pub, puis à la fin. Onderra coupe ce passage, retient les jingles qui l'encadrent et les cherche dans les enregistrements de la radio. Les marqueurs des régies (RMC, BFM…) sont lus tout seuls.</div>
+    <div class="row" style="justify-content:space-between;gap:8px">
+      <span class="muted small">${d.jingles.length ? `${d.jingles.length} jingle${d.jingles.length > 1 ? "s" : ""} appris pour cette radio · <button class="link" data-sheet-act="forget" style="color:var(--accent)">oublier</button>` : "Aucun jingle appris pour cette radio"}</span>
+      <div class="row" style="gap:8px"><button class="btn ghost small" data-sheet-act="play">${ICON.play} Écouter</button>${d.editable ? '<button class="btn ghost small" data-sheet-act="detect">Relancer la recherche</button>' : ""}</div></div>`;
+  const poll = async (card) => {
+    for (let i = 0; i < 90; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      try { d = await api(`recordings/${rid}/ads`); } catch (_) { return; }
+      if (d.state !== "en cours") break;
+    }
+    cuts.splice(0, cuts.length, ...d.cuts.map((c) => ({ ...c })));
+    if ($("#sheet").classList.contains("open")) card.innerHTML = draw();
+    if (location.hash.startsWith("#/library")) route();
+  };
+  sheet(draw(), async (act, card) => {
+    try {
+      if (act.startsWith("tog:")) { const c = cuts[+act.slice(4)]; c.on = !c.on; card.innerHTML = draw(); return; }
+      if (act.startsWith("hear:")) {  // le passage dans l'original, avec 5 s avant
+        const c = cuts[+act.slice(5)];
+        closeSheet(); P.playFile({ kind: "rec", url: `api/recordings/${rid}/audio?orig=1`, title: "Passage coupé", sub: `${clock(c.start)} → ${clock(c.end)}`, position: Math.max(0, c.start - 5) }); openPlayer();
+        return;
+      }
+      if (act === "play") { const recs = await api("recordings"); const r = recs.find((x) => x.id === rid); if (r) { closeSheet(); P.playFile({ kind: "rec", ...recItem(r) }); openPlayer(); } return; }
+      if (act === "apply") { await api(`recordings/${rid}/ads`, { method: "PUT", body: { cuts } }); d.state = "en cours"; card.innerHTML = draw(); poll(card); return; }
+      if (act === "detect") { await api(`recordings/${rid}/ads/detect`, { method: "POST" }); d.state = "en cours"; card.innerHTML = draw(); poll(card); return; }
+      if (act === "forget") {
+        if (!confirm("Oublier les jingles appris pour cette radio ? Les coupures déjà faites restent.")) return;
+        for (const j of d.jingles) await api(`adcut/jingles/${j.id}`, { method: "DELETE" });
+        d.jingles = []; card.innerHTML = draw(); toast("Jingles oubliés");
+      }
+    } catch (e) { toast(e.message); }
+  }, (card) => { if (d.state === "en cours") poll(card); });
 }
 
 // partager un extrait de ce qu'on vient d'entendre
@@ -2147,10 +2212,10 @@ views.library = async (v) => {
     body = list.length ? `${filtered ? `<p class="count muted">${list.length} sur ${done.length}</p>` : ""}<div class="list">${list.map((r) => {
       const pr = r.progress, pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
       return `<div class="item"><button class="txt" style="text-align:left" ${r.status === "done" ? `data-recplay='${esc(JSON.stringify({ url: `api/recordings/${r.id}/audio`, title: r.title, sub: `${r.station_name || ""} · ${dayLabel(r.start)} ${hm(r.start)}`, art: r.logo || r.favicon, key: `rec:${r.id}`, position: pr ? pr.position : 0, duration: r.end - r.start }))}'` : ""}>
-        <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start)}${r.size ? " · " + bytes(r.size) : ""}${r.via ? " · " + viaBadges(r.via) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
+        <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start - (r.ads_summary ? r.ads_summary.seconds : 0))}${r.ads_summary && r.ads_summary.count ? ` · ✂ ${r.ads_summary.count} pub${r.ads_summary.count > 1 ? "s" : ""} coupée${r.ads_summary.count > 1 ? "s" : ""}` : ""}${r.ads_state === "en cours" ? " · ✂ coupe-pub en cours…" : ""}${r.size ? " · " + bytes(r.size) : ""}${r.via ? " · " + viaBadges(r.via) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
         ${pct && !(pr && pr.done) ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</button>
         <div class="acts">${r.status === "done" ? `<a href="api/recordings/${r.id}/audio" download aria-label="Télécharger" style="width:36px;height:36px;display:grid;place-items:center;color:var(--muted)">${ICON.dl}</a>` : ""}
-        ${r.status === "failed" ? `<button class="btn ghost small" data-recretry="${r.id}">Réessayer</button>` : ""}<button data-recdel="${r.id}" aria-label="Supprimer">${ICON.trash}</button></div></div>`;
+        ${r.status === "failed" ? `<button class="btn ghost small" data-recretry="${r.id}">Réessayer</button>` : ""}${r.status === "done" ? `<button data-ads="${r.id}" class="${r.ads_summary && r.ads_summary.count ? "on" : ""}" aria-label="Pubs coupées" title="Coupe-pub">✂</button>` : ""}<button data-recdel="${r.id}" aria-label="Supprimer">${ICON.trash}</button></div></div>`;
     }).join("")}</div>` : done.length ? `<div class="empty"><b>Rien ne correspond</b>Changez les filtres.</div>` : `<div class="empty"><b>Rien d'enregistré pour l'instant</b>Dans les grilles, touchez une émission pour l'enregistrer, ou dans le lecteur, gardez les 30 dernières minutes.</div>`;
   } else if (libTab === "upcoming") {
     const list = upcoming.filter(keep);
@@ -2315,6 +2380,7 @@ async function openSettings(skinsOnly = false) {
     <div class="row"><div class="field" style="flex:1"><label>Préchargement</label><select name="preroll_minutes">${opt([2, 5, 10, 15, 30], s.preroll_minutes, (x) => x + " min avant")}</select></div>
       <div class="field" style="flex:1"><label>Garder une radio quittée (zapping)</label><select name="linger_minutes">${opt([5, 10, 20, 60, 180], s.linger_minutes, (x) => human(x * 60))}</select></div></div>
     <label class="switch"><span><b>Tampon sur le disque</b><br><small class="muted">Le retour en arrière et les émissions en cours restent disponibles après un redémarrage ou une mise à jour d'Onderra. Prend effet au prochain redémarrage.</small></span><input type="checkbox" name="buffer_disk" ${s.buffer_disk !== false ? "checked" : ""}></label>
+    <label class="switch"><span><b>Coupe-pub dans les enregistrements</b><br><small class="muted">À la fin de chaque enregistrement, les pages de pub repérées (marqueurs des régies, jingles appris) sont retirées. L'original est gardé 7 jours ; Mes émissions › ✂ pour remettre une coupure.</small></span><input type="checkbox" name="ad_cut" ${s.ad_cut !== false ? "checked" : ""}></label>
     <label class="switch"><span><b>Sport en direct par l'antenne</b><br><small class="muted">Pendant un match (repéré dans la grille), l'écoute passe en DAB+ ou FM quand la radio y est captée : quelques secondes de retard au lieu de 20 à 60 s. Les enregistrements restent sur internet.</small></span><input type="checkbox" name="sport_on_air" ${s.sport_on_air !== false ? "checked" : ""}></label>
     <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
       <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
@@ -2341,6 +2407,7 @@ async function openSettings(skinsOnly = false) {
     const body = {};
     ["buffer_hours", "demand_minutes", "buffer_kbps", "record_kbps", "preroll_minutes", "linger_minutes"].forEach((k) => body[k] = +card.querySelector(`[name=${k}]`).value);
     body.sport_on_air = card.querySelector("[name=sport_on_air]").checked;
+    body.ad_cut = card.querySelector("[name=ad_cut]").checked;
     body.buffer_disk = card.querySelector("[name=buffer_disk]").checked;
     body.base_url = card.querySelector("[name=base_url]").value.trim();
     body.ha_url = card.querySelector("[name=ha_url]").value.trim();
@@ -2447,6 +2514,7 @@ function bind() {
     if ((b = t.closest("[data-podradio]"))) { try { await addToMyRadio({ type: "podcast", podcast_id: +b.dataset.podradio }, "Le dernier épisode"); } catch (err) { toast(err.message); } return; }
     if ((b = t.closest("[data-episode]"))) { const it = JSON.parse(b.dataset.episode); P.playFile({ kind: "episode", ...it }); openPlayer(); return; }
     if ((b = t.closest("[data-recplay]"))) { const it = JSON.parse(b.dataset.recplay); P.playFile({ kind: "rec", ...it }); openPlayer(); return; }
+    if ((b = t.closest("[data-ads]"))) { adsSheet(+b.dataset.ads); return; }
     if ((b = t.closest("[data-recretry]"))) {
       b.disabled = true; b.textContent = "…";
       try { const r = await api(`recordings/${b.dataset.recretry}/retry`, { method: "POST" }); toast(r.status === "done" ? "Enregistrement récupéré" + (r.error ? ` (${r.error})` : "") : `Toujours impossible : ${r.error || "échec"}`); } catch (err) { toast(err.message); }

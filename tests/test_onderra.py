@@ -1045,3 +1045,92 @@ def test_share_clip(client, station):
     assert client.get(f"/clip/{tok}.m4a").status_code == 200
     assert "Extrait" in client.get(f"/clip/{tok}").text
     assert client.get("/clip/0000000000000000").status_code == 404
+
+
+def _ad_recording(path):
+    """Enregistrement synthétique : parole, jingle, pubs, jingle, parole… (deux pages de pub)."""
+    import subprocess
+    import numpy as np
+    rng = np.random.default_rng(1)
+    sr = 16000
+
+    def talk(sec):
+        t = np.arange(int(sec * sr)) / sr
+        f = 200 + 150 * np.sin(2 * np.pi * 0.3 * t + rng.uniform(0, 6))
+        return 0.2 * np.sin(2 * np.pi * np.cumsum(f) / sr) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t)) + 0.05 * rng.standard_normal(len(t))
+
+    def ads(sec):
+        t = np.arange(int(sec * sr)) / sr
+        return 0.12 * np.sign(np.sin(2 * np.pi * (300 + 200 * rng.random()) * t)) + 0.05 * rng.standard_normal(len(t))
+
+    t = np.arange(sr // 2) / sr
+    jingle = np.concatenate([0.3 * np.sin(2 * np.pi * n * t) for n in (523, 659, 784, 1046, 784, 659)])
+    parts = [talk(120), jingle, ads(60), jingle, talk(150), jingle, ads(45), jingle, talk(60)]
+    x = np.concatenate(parts)
+    bounds = np.cumsum([0] + [len(p) for p in parts]) / sr
+    raw = path.with_suffix(".raw")
+    (x * 32767).astype(np.int16).tofile(raw)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(sr), "-ac", "1", "-i", str(raw),
+                    "-c:a", "aac", "-b:a", "64k", str(path)], check=True)
+    return bounds
+
+
+def test_ad_cut_learn_and_restore(client):
+    import json as _json
+    from onderra import adcut
+    core = client.core
+    client.post("/api/stations", json={"name": "Radio Pub", "url": "http://127.0.0.1:1/x", "id": "custom-pub"})
+    f = core.recorder.dir / "pub.m4a"
+    bounds = _ad_recording(f)
+    t0 = time.time() - 1000
+    rid = core.db.x("INSERT INTO recordings(station_id,title,start,end,status,file,size,created) VALUES(?,?,?,?,?,?,?,?)",
+                    ("custom-pub", "Émission", t0, t0 + bounds[-1], "done", "pub.m4a", f.stat().st_size, time.time()))
+    # marque la 1re page de pub (approximativement), dans le lecteur
+    r = client.post(f"/api/recordings/{rid}/ads/learn", json={"start": bounds[2] + 1, "end": bounds[4] - 1})
+    assert r.status_code == 200 and r.json()["learned"] == 2
+    for _ in range(100):
+        d = client.get(f"/api/recordings/{rid}/ads").json()
+        if d["state"] != "en cours":
+            break
+        time.sleep(0.3)
+    assert d["state"].startswith("done"), d
+    on = [c for c in d["cuts"] if c["on"]]
+    assert len(on) == 2, on  # la page marquée + l'autre, retrouvée grâce aux jingles
+    assert abs(on[1]["start"] - bounds[6]) < 4 and abs(on[1]["end"] - bounds[8]) < 4
+    rec = core.db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+    assert rec["file"].endswith("-sanspub.m4a") and rec["file_orig"] == "pub.m4a"
+    listed = [x for x in client.get("/api/recordings").json() if x["id"] == rid][0]
+    assert listed["ads_summary"]["count"] == 2
+    assert client.get(f"/api/recordings/{rid}/audio?orig=1").status_code == 200
+    # remettre toutes les coupures : retour à l'original
+    cuts = [{**c, "on": False} for c in d["cuts"]]
+    client.put(f"/api/recordings/{rid}/ads", json={"cuts": cuts})
+    for _ in range(100):
+        rec = core.db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+        if rec["ads_state"] != "en cours":
+            break
+        time.sleep(0.3)
+    assert rec["file"] == "pub.m4a" and rec["file_orig"] is None
+    assert all(not c["on"] for c in _json.loads(rec["ads"]))
+    # passage vers l'original
+    assert adcut.to_original(130, [{"start": 100, "end": 160, "on": True}]) == 190
+
+
+def test_icy_ad_markers():
+    from onderra import adcut
+    from onderra.tuner import META_RE, LEVEL_RE
+    line = "[http @ 0x55] [verbose] Metadata update for durationMilliseconds: 30000"
+    m = META_RE.search(line)
+    assert m and m.group(1) == "durationMilliseconds" and m.group(2) == "30000"
+    assert LEVEL_RE.match(line).group(1) == "verbose"
+    assert LEVEL_RE.sub("", "[mp3 @ 0x1] [warning] invalid file") == "invalid file"
+    s = 1000.0
+    ev = [{"at": s + 10, "k": "StreamTitle", "v": "RMC"},
+          {"at": s + 100, "k": "StreamTitle", "v": "Spot"}, {"at": s + 100.2, "k": "adw_ad", "v": "true"},
+          {"at": s + 100.3, "k": "durationMilliseconds", "v": "30000"},
+          {"at": s + 130, "k": "StreamTitle", "v": "Spot 2"}, {"at": s + 130.1, "k": "durationMilliseconds", "v": "20000"},
+          {"at": s + 150, "k": "StreamTitle", "v": "Les Grandes Gueules"},
+          {"at": s + 300, "k": "StreamTitle", "v": "Publicité"}]
+    br = adcut.icy_breaks(ev, s, s + 500)
+    assert br[0]["start"] == 100 and br[0]["end"] == 150 and br[0]["source"] == "régie"
+    assert br[1]["start"] == 300

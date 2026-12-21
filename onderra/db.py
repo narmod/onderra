@@ -84,6 +84,16 @@ CREATE TABLE IF NOT EXISTS episodes (
   title TEXT, published REAL, audio_url TEXT, duration REAL, description TEXT, image TEXT,
   PRIMARY KEY (podcast_id, guid)
 );
+CREATE TABLE IF NOT EXISTS stream_meta (  -- métadonnées ICY reçues pendant l'écoute (titres, marqueurs de pub)
+  station_id TEXT NOT NULL, at REAL NOT NULL, k TEXT NOT NULL, v TEXT
+);
+CREATE INDEX IF NOT EXISTS stream_meta_t ON stream_meta(station_id, at);
+CREATE TABLE IF NOT EXISTS ad_jingles (    -- empreintes sonores des jingles de pub, apprises sur une page marquée
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id TEXT NOT NULL, kind TEXT NOT NULL,  -- start | end
+  file TEXT NOT NULL, offset REAL NOT NULL,      -- position de la limite de la pub dans l'empreinte (s)
+  rec_id INTEGER, hits INTEGER DEFAULT 0, created REAL
+);
 CREATE TABLE IF NOT EXISTS progress (   -- reprise de lecture
   item TEXT PRIMARY KEY,                -- 'ep:<podcast>:<guid>' | 'rec:<id>'
   position REAL, duration REAL, done INTEGER DEFAULT 0, updated REAL
@@ -111,7 +121,10 @@ MIGRATIONS = [
     ("stations", "kbps", "INTEGER"),                       # qualité du tampon propre à la radio (NULL = réglage général)
     ("stations", "margin_before", "INTEGER DEFAULT 0"),   # minutes ajoutées avant chaque enregistrement
     ("stations", "margin_after", "INTEGER DEFAULT 0"),    # minutes ajoutées après
-    ("progress", "meta", "TEXT"),                          # titre, image, adresse : reprise sur un autre appareil                    # queued | downloading | done | error: …        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service
+    ("progress", "meta", "TEXT"),
+    ("recordings", "ads", "TEXT"),           # coupures de pub (JSON : start, end, source, on)
+    ("recordings", "file_orig", "TEXT"),     # original avant coupe-pub (gardé quelques jours)
+    ("recordings", "ads_state", "TEXT"),     # NULL | done : … | error : …                          # titre, image, adresse : reprise sur un autre appareil                    # queued | downloading | done | error: …        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service
 ]
 
 
