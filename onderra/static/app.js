@@ -98,6 +98,32 @@ function detailsHtml(d) {
   const html = parts.filter(Boolean).join("");
   return html ? `<div class="zap-h">En savoir plus</div><div class="ni">${html}</div>` : "";
 }
+// ------------------------------------------------------------------ activité (ce qu'Onderra fait en ce moment)
+async function pollActivity() {
+  let a; try { a = await api("activity"); } catch (_) { return; }
+  S.activity = a;
+  const b = $("#btn-activity"); if (!b) return;
+  const n = a.running.length, warn = a.failed.length + a.sources_down.length;
+  b.classList.toggle("busy", n > 0); b.classList.toggle("warn", !n && warn > 0);
+  b.querySelector("span").textContent = n ? (n === 1 ? a.running[0].label : `${n} actions en cours`) : warn ? `⚠ ${warn} à voir` : "✓ Rien en cours";
+  const box = document.querySelector("[data-actbox]"); if (box) box.innerHTML = activityHtml(a);
+}
+function activityHtml(a) {
+  const KN = { web: "internet", dab: "DAB+", fm: "FM" };
+  const row = (x) => `<div class="act-row"><b>${esc(x.label)}</b>${x.detail ? `<small>${esc(x.detail)}</small>` : ""}${x.progress != null ? `<div class="pbar"><i style="width:${x.progress}%"></i></div>` : ""}</div>`;
+  return `<div class="zap-h">En cours</div>${a.running.length ? a.running.map(row).join("") : '<p class="muted">Rien en cours.</p>'}
+    ${a.tuners.length ? `<div class="zap-h">Récepteurs actifs</div>${a.tuners.map((t) => `<div class="act-row"><b>${esc(t.name)}</b><small>${KN[t.source] || t.source} · ${t.running ? "reçoit" : "en attente"}${t.note ? " · " + esc(t.note) : ""}${t.error ? " · ⚠ " + esc(t.error) : ""}</small></div>`).join("")}` : ""}
+    ${a.sources_down.length ? `<div class="zap-h">Radios qui ne répondent pas</div>${a.sources_down.map((x) => `<div class="act-row"><b>⚠ ${esc(x.name)}</b><small>${esc(x.error)}</small></div>`).join("")}` : ""}
+    ${a.failed.length ? `<div class="zap-h">Enregistrements ratés (48 h)</div>${a.failed.map((x) => `<div class="act-row"><b>⚠ ${esc(x.title)}</b><small>${esc(dayHm(x.start))} · ${esc(x.error || "échec")}</small></div>`).join("")}` : ""}
+    ${a.next ? `<div class="zap-h">Prochain enregistrement</div><div class="act-row"><b>${esc(a.next.title)}</b><small>${esc(a.next.name || "")} · ${esc(dayHm(a.next.start))}</small></div>` : ""}
+    ${a.recent.length ? `<div class="zap-h">Récemment</div>${a.recent.map((x) => `<div class="act-row"><b>${esc(x.label)}</b><small>${esc(ago(x.at))}${x.result ? " · " + esc(x.result) : ""}</small></div>`).join("")}` : ""}`;
+}
+function openActivity() {
+  sheet(`<h3>Activité d'Onderra</h3><div data-actbox>${S.activity ? activityHtml(S.activity) : '<div class="spinner"></div>'}</div>`, null, () => {
+    pollActivity();
+    const t = setInterval(() => { if (!document.querySelector("[data-actbox]")) return clearInterval(t); pollActivity(); }, 4000);
+  });
+}
 function logo(st, cls = "logo") {
   const url = st && (st.art || st.logo || st.favicon);
   return url ? `<div class="${cls} img" style="background-image:url('${esc(url)}')"></div>`
@@ -1982,6 +2008,8 @@ function closeSheet() {
 function bind() {
   window.addEventListener("hashchange", route);
   $("#btn-settings").addEventListener("click", () => openSettings());
+  $("#btn-activity").addEventListener("click", () => openActivity());
+  pollActivity(); setInterval(pollActivity, 15000);
   $("#mini").addEventListener("click", (e) => {
     if (e.target.closest(".mini-play")) { e.stopPropagation(); P.toggle(); return; }
     if (e.target.closest(".mini-zap")) { e.stopPropagation(); const id = $("#mini").dataset.zap, l = P.left[id]; if (l) P.playStation(S.stations.find((s) => s.id === id) || l.station); return; }

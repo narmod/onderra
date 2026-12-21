@@ -538,3 +538,15 @@ main { padding: 16px 16px calc(var(--tabs-h) + var(--mini-h) + 30px + var(--safe
 #nowinfo .ni-p { display: flex; gap: 10px; margin: 6px 0; }
 #nowinfo .ni-p > i { flex: none; width: 48px; height: 48px; border-radius: 50%; background: var(--card2) center/cover; }
 #nowinfo details summary { font-size: 13px; color: var(--muted, #999); cursor: pointer; }
+
+.act-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 46vw; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--muted); font-size: 13px; cursor: pointer; }
+.act-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-btn i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #4caf50; }
+.act-btn.busy i { background: var(--accent); animation: actpulse 1.2s infinite; }
+.act-btn.busy { color: var(--fg, #fff); }
+.act-btn.warn i { background: var(--accent2, #e55); }
+@keyframes actpulse { 50% { opacity: .3; } }
+.act-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.act-row b { display: block; font-size: 14px; }
+.act-row small { color: var(--muted); font-size: 13px; }
+.act-row .pbar { margin-top: 6px; }

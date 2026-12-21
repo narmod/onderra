@@ -979,3 +979,18 @@ def test_reliability_batch(client, monkeypatch):
            "levels": [{"items": ["a"], "position": 0}]}
     assert rflive.parse(rflive.from_livemeta(raw))["now"]["hosts"] == "Nicolas Demorand"
     core.tuners.shutdown()
+
+
+def test_activity_panel(client):
+    core, db = client.core, client.core.db
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/rtl.mp3"})
+    now = time.time()
+    db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES('rtl','Les Grosses Têtes',?,?,'recording',?)", (now - 600, now + 600, now))
+    with core._act("guide", "Lecture de la grille : RTL") as a:
+        assert any(x["label"].startswith("Lecture") for x in client.get("/api/activity").json()["running"])
+        a.result = "42 émissions"
+    act = client.get("/api/activity").json()
+    rec = [x for x in act["running"] if x["kind"] == "rec"][0]
+    assert "Grosses Têtes" in rec["label"] and 40 <= rec["progress"] <= 60
+    assert act["recent"][0]["result"] == "42 émissions"
+    core.tuners.shutdown()

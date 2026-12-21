@@ -70,6 +70,8 @@ class App:
         self.recorder.notify = self.notify
         self.poddl = poddl.Downloader(self.db, data / "podcasts")
         self._stop = threading.Event()
+        self.doing: dict[str, str] = {}      # tâches de fond en cours : clé → libellé (panneau Activité)
+        self.history: list[dict] = []        # tâches récentes (50 dernières)
         self.slides: dict[str, tuple[str, bytes, str]] = {}   # diaporama DAB+ : station → (empreinte, image, type)
 
     def settings(self) -> dict:
@@ -129,6 +131,25 @@ class App:
         # gardée sur disque (5 dernières par radio) : l'image reste après un redémarrage
         return artwork.save_image(self.data / "images", "slide-" + artwork.safe_id(sid), r.content, keep=5) \
             or f"api/stations/{sid}/slide?h={h}"
+
+    def _act(self, key: str, label: str):
+        """Note une tâche de fond pour le panneau « Activité » (contexte : with self._act(...))."""
+        app = self
+
+        class _Ctx:
+            def __enter__(self):
+                app.doing[key] = label
+                self.t0 = time.time()
+                self.result = ""
+                return self
+
+            def __exit__(self, et, ev, tb):
+                app.doing.pop(key, None)
+                app.history.append({"at": time.time(), "label": label, "seconds": round(time.time() - self.t0, 1),
+                                    "result": (f"erreur : {ev}" if ev else self.result)[:200]})
+                del app.history[:-50]
+                return False
+        return _Ctx()
 
     def nightly_backup(self) -> str | None:
         """Copie de la base (radios, réglages, programmations, grilles) chaque nuit, N dernières gardées."""
@@ -236,31 +257,41 @@ class App:
                     empty = not self.db.one("SELECT 1 FROM guide WHERE station_id=? AND end>? LIMIT 1", (st["id"], now))
                     if full or (empty and now - last_try.get(st["id"], 0) > 1800):
                         last_try[st["id"]] = now
-                        res = sources.refresh_guide_status(self.db, st, self.settings())
+                        with self._act("guide", f"Lecture de la grille : {st['name']}") as a:
+                            res = sources.refresh_guide_status(self.db, st, self.settings())
+                            a.result = f"{res} émissions" if isinstance(res, int) else str(res)
                         if isinstance(res, str):
                             log.warning("grille %s : %s", st["name"], res)
                 if now - last_logo > 600:
                     last_logo = now
-                    artwork.fill_station_logos(self.db)
-                    artwork.fill_guide_images(self.db)
-                    artwork.fill_host_photos(self.db)
-                    artwork.clean_shared_images(self.db)
-                    artwork.cache_logos(self.db, self.data / "images")
+                    with self._act("art", "Logos, visuels d'émissions, photos d'animateurs"):
+                        artwork.fill_station_logos(self.db)
+                        artwork.fill_guide_images(self.db)
+                        artwork.fill_host_photos(self.db)
+                        artwork.clean_shared_images(self.db)
+                        artwork.cache_logos(self.db, self.data / "images")
                 day = time.strftime("%Y%m%d")
                 if day != last_backup_day and time.localtime().tm_hour >= 4:
                     last_backup_day = day
-                    self.nightly_backup()
+                    with self._act("backup", "Sauvegarde de nuit de la base") as a:
+                        a.result = self.nightly_backup() or "déjà faite"
                 if now - last_sync > 300 and getattr(self, "sync_sources", None):
                     last_sync = now
-                    self.sync_sources()
+                    with self._act("sync", "Synchro des flux (même nom, DAB+/FM)") as a:
+                        r = self.sync_sources() or {}
+                        a.result = ", ".join(f"{len(v)} {k}" for k, v in r.items() if isinstance(v, list) and v) or "rien à changer"
                 if now - last_health > 1800:  # avant les enregistrements : la source répond-elle ?
                     last_health = now
-                    self.check_sources(now)
+                    with self._act("health", "Test des flux des prochains enregistrements") as a:
+                        h = self.check_sources(now)
+                        bad = [k for k, v in h.items() if v.get("error")]
+                        a.result = f"{len(bad)} en panne" if bad else f"{len(h)} radio(s) OK"
                 if now - last_pod > 2 * 3600:
                     last_pod = now
-                    for p in self.db.q("SELECT id FROM podcasts"):
-                        sources.refresh_podcast(self.db, p["id"])
-                    self.poddl.auto()
+                    with self._act("podcasts", "Mise à jour des podcasts"):
+                        for p in self.db.q("SELECT id FROM podcasts"):
+                            sources.refresh_podcast(self.db, p["id"])
+                        self.poddl.auto()
                 # Radio France : émission précédente / en cours / suivante, sans clé (toutes les 60 s)
                 for st in self.db.q("SELECT id, guide_ref FROM stations WHERE guide_provider='radiofrance' "
                                     "AND guide_ref IS NOT NULL AND favorite=1"):
@@ -599,6 +630,46 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                        + ". Cette radio n'a pas de flux internet de secours.")
                 raise HTTPException(409, {"message": msg, "busy": holder})
         return stt
+
+    @app.get("/api/activity")
+    def activity():
+        """Ce qu'Onderra fait en ce moment (panneau « Activité ») et ce qu'il a fait récemment."""
+        now = time.time()
+        names = {s["id"]: s["name"] for s in db.q("SELECT id, name FROM stations")}
+        run = []
+        for r in db.q("SELECT * FROM recordings WHERE status IN ('recording','exporting') ORDER BY start"):
+            pct = max(0, min(100, round((now - r["start"]) / max(1, r["end"] - r["start"]) * 100)))
+            run.append({"kind": "rec", "label": f"Enregistrement : {r['title']}", "detail": f"{names.get(r['station_id'], '?')} · "
+                        + ("finalisation du fichier" if r["status"] == "exporting" else f"jusqu'à {time.strftime('%H:%M', time.localtime(r['end']))}")
+                        + (f" · ⚠ {r['error']}" if r.get("error") else ""), "progress": None if r["status"] == "exporting" else pct})
+        if scan_all_state["running"]:
+            run.append({"kind": "scan", "label": "Tout scanner", "detail": scan_all_state.get("step", "")})
+        if dab.scan_state["running"]:
+            sc = dab.scan_state
+            run.append({"kind": "scan", "label": "Recherche DAB+", "detail": f"canal {sc.get('channel') or '?'}",
+                        "progress": round(sc["done"] / sc["total"] * 100) if sc.get("total") else None})
+        if sdr.fm_scan_state["running"]:
+            fm = sdr.fm_scan_state
+            run.append({"kind": "scan", "label": "Recherche FM", "detail": fm.get("step", ""),
+                        "progress": round(fm["done"] / fm["total"] * 100) if fm.get("total") else None})
+        if linkdir.state["running"]:
+            run.append({"kind": "link", "label": "Rattachement à l'annuaire", "detail": f"{linkdir.state['done']}/{linkdir.state['total']}",
+                        "progress": round(linkdir.state["done"] / linkdir.state["total"] * 100) if linkdir.state["total"] else None})
+        for e in db.q("SELECT e.title, e.dl, p.title pt FROM episodes e JOIN podcasts p ON p.id=e.podcast_id WHERE e.dl IN ('queued','downloading')"):
+            run.append({"kind": "dl", "label": f"Podcast : {e['title']}", "detail": f"{e['pt']} · " + ("téléchargement" if e["dl"] == "downloading" else "en attente")})
+        for key, label in list(core.doing.items()):
+            run.append({"kind": "bg", "label": label, "detail": ""})
+        tuners = []
+        for sid, t in list(core.tuners.tuners.items()):
+            stt = core.tuners.status(sid)
+            tuners.append({"name": names.get(sid, sid), "source": multisource.kind_of(t.url), "running": t.running(),
+                           "error": stt.get("error") or None, "note": core.tuners.notes.get(sid)})
+        nxt = db.one("SELECT r.title, r.start, s.name FROM recordings r LEFT JOIN stations s ON s.id=r.station_id "
+                     "WHERE r.status='scheduled' AND r.start>? ORDER BY r.start LIMIT 1", (now,))
+        failed = db.q("SELECT title, start, error FROM recordings WHERE status='failed' AND start>? ORDER BY start DESC", (now - 2 * 86400,))
+        health = db.get("source_health", {}) or {}
+        return {"running": run, "tuners": tuners, "recent": core.history[::-1][:25], "next": nxt,
+                "failed": failed, "sources_down": [{"name": names.get(k, k), "error": v["error"]} for k, v in health.items() if v.get("error")]}
 
     @app.post("/api/notify/test")
     def notify_test(request: Request):
