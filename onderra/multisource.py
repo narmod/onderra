@@ -183,6 +183,21 @@ def sync(db, found: list[dict], scanned: set[str]) -> dict:
             merge(db, keep["id"], other["id"])
             db.x("UPDATE stations SET favorite=? WHERE id=?", (fav, keep["id"]))
             rep["merged"].append(f"{other['name']} → {keep['name']}")
+    # 1 bis) même flux internet en http et en https (ou avec « / » final) : une seule fiche
+    seen: dict[str, dict] = {}
+    for st in sorted(db.q("SELECT * FROM stations"), key=lambda x: _weight(db, x), reverse=True):
+        for x in sources_of(st):
+            if x["kind"] != "web":
+                continue
+            k = re.sub(r"^https?://", "", x["url"]).rstrip("/").lower()
+            other = seen.get(k)
+            if other and other["id"] != st["id"] and db.one("SELECT 1 FROM stations WHERE id=?", (other["id"],)):
+                fav = max(other.get("favorite") or 0, st.get("favorite") or 0)
+                merge(db, other["id"], st["id"])
+                db.x("UPDATE stations SET favorite=? WHERE id=?", (fav, other["id"]))
+                rep["merged"].append(f"{st['name']} → {other['name']} (même flux http/https)")
+                break
+            seen.setdefault(k, st)
     # 2) ajouter les sources antenne captées aux fiches du même nom
     owned = all_urls(db)
     for f in found:

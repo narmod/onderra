@@ -42,6 +42,7 @@ class Recorder:
         self.dir.mkdir(parents=True, exist_ok=True)
         self._stop = threading.Event()
         self.busy = threading.Lock()
+        self.notify = None  # fonction (titre, message) : prévient sur le téléphone (Home Assistant)
 
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.settings()["timezone"])
@@ -148,6 +149,18 @@ class Recorder:
         return sorted(out, key=lambda x: x["start"])
 
     def export(self, rec_id: int) -> dict:
+        out = self._export(rec_id)
+        try:
+            if self.notify and out and (out["status"] == "failed" or out.get("error")):
+                st = self.db.one("SELECT name FROM stations WHERE id=?", (out["station_id"],))
+                head = "Enregistrement raté" if out["status"] == "failed" else "Enregistrement incomplet"
+                when = time.strftime("%d/%m %H:%M", time.localtime(out["start"]))
+                self.notify(f"Onderra : {head}", f"« {out['title']} » ({st['name'] if st else '?'}, {when}) : {out.get('error') or 'échec'}")
+        except Exception:  # pragma: no cover
+            log.exception("notification")
+        return out
+
+    def _export(self, rec_id: int) -> dict:
         with self.busy:
             r = self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
             if not r:

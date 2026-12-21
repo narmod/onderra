@@ -33,6 +33,8 @@ STATIC = Path(__file__).parent / "static"
 DEFAULTS = {
     "buffer_hours": 3,          # tampon des stations favorites
     "demand_minutes": 60,       # tampon des autres stations écoutées
+    "buffer_disk": True,        # tampon sur le disque de /data : le retour en arrière survit aux redémarrages
+    "backup_keep": 14,          # sauvegardes de nuit de la base gardées (data/sauvegardes)
     "sport_on_air": True,       # sport en direct : écouter par l'antenne (DAB+/FM) si la radio y est captée
     "source_priority": {"listen": ["web", "dab", "fm"], "record": ["web", "dab", "fm"], "sport": ["fm", "dab", "web"]},  # Admin › Priorité des flux
     "linger_minutes": 10,       # récepteur gardé actif après l'écoute (zapping)
@@ -46,6 +48,7 @@ DEFAULTS = {
     "skin": "studio",
     "ha_url": "",               # Home Assistant, pour Music Assistant (ex. http://192.168.3.3:8123)
     "ha_token": "",             # jeton longue durée créé dans le profil HA
+    "ha_notify": "",            # service de notification HA (ex. mobile_app_iphone_d_arnaud) ; vide = notification persistante
     "podcastindex_key": "",     # Podcast Index (facultatif, gratuit sur api.podcastindex.org)
     "podcastindex_secret": "",
     "dab_url": "integre",       # récepteur DAB+ : « integre » (welle-cli lancé par Onderra) ou adresse d'un welle-cli externe
@@ -60,9 +63,11 @@ class App:
         if not self.db.get("feed_token"):
             self.db.set("feed_token", secrets.token_urlsafe(12))
         self._settings_cache: dict | None = None
-        self.buffer_dir = Path(os.environ.get("BUFFER_DIR") or data / "buffer")
+        disk = bool(dict(DEFAULTS, **(self.db.get("settings", {}) or {})).get("buffer_disk"))
+        self.buffer_dir = data / "buffer" if disk else Path(os.environ.get("BUFFER_DIR") or data / "buffer")
         self.tuners = TunerManager(self.db, self.buffer_dir, self.settings)
         self.recorder = Recorder(self.db, self.tuners, data / "recordings", self.settings)
+        self.recorder.notify = self.notify
         self.poddl = poddl.Downloader(self.db, data / "podcasts")
         self._stop = threading.Event()
         self.slides: dict[str, tuple[str, bytes, str]] = {}   # diaporama DAB+ : station → (empreinte, image, type)
@@ -125,6 +130,45 @@ class App:
         return artwork.save_image(self.data / "images", "slide-" + artwork.safe_id(sid), r.content, keep=5) \
             or f"api/stations/{sid}/slide?h={h}"
 
+    def nightly_backup(self) -> str | None:
+        """Copie de la base (radios, réglages, programmations, grilles) chaque nuit, N dernières gardées."""
+        folder = self.data / "sauvegardes"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"onderra-nuit-{time.strftime('%Y%m%d')}.db"
+        if path.exists():
+            return None
+        try:
+            with self.db.lock:
+                dst = sqlite3.connect(path)
+                self.db.conn.backup(dst)
+                dst.close()
+        except Exception:
+            log.exception("sauvegarde de nuit")
+            return None
+        keep = int(self.settings().get("backup_keep") or 14)
+        for old in sorted(folder.glob("onderra-nuit-*.db"))[:-keep]:
+            old.unlink(missing_ok=True)
+        log.info("sauvegarde de nuit : %s", path.name)
+        return path.name
+
+    def notify(self, title: str, message: str) -> bool:
+        """Notification via Home Assistant : sur le téléphone (service notify.*) ou dans HA (notification persistante)."""
+        s = self.settings()
+        if not s.get("ha_url") or not s.get("ha_token"):
+            return False
+        import httpx
+        svc = (s.get("ha_notify") or "").strip().removeprefix("notify.")
+        url = s["ha_url"].rstrip("/") + (f"/api/services/notify/{svc}" if svc else "/api/services/persistent_notification/create")
+        try:
+            r = httpx.post(url, json={"title": title, "message": message},
+                           headers={"Authorization": f"Bearer {s['ha_token']}"}, timeout=10)
+            ok = r.status_code < 300
+        except Exception as e:
+            log.warning("notification HA : %s", e)
+            ok = False
+        log.info("notification %s : %s", "envoyée" if ok else "ÉCHEC", title)
+        return ok
+
     def check_sources(self, now: float) -> dict:
         """Teste le flux internet des radios qui ont un enregistrement dans les 26 h : une source bloquée
         (DNS, flux mort) est signalée dans « Programmées » bien avant l'heure."""
@@ -145,6 +189,18 @@ class App:
                 health[sid] = {"at": now, "error": None, "note": "internet en panne, l'antenne prendra le relais : " + errs[0]}
             else:
                 health[sid] = {"at": now, "error": None}
+        old = self.db.get("source_health", {}) or {}
+        for sid, h in health.items():
+            prev = old.get(sid) or {}
+            if h.get("error") and (not prev.get("error") or now - prev.get("notified", 0) > 12 * 3600):
+                nxt = self.db.one("SELECT title, start FROM recordings WHERE station_id=? AND status='scheduled' ORDER BY start LIMIT 1", (sid,))
+                st = self.db.one("SELECT name FROM stations WHERE id=?", (sid,))
+                if nxt and self.notify("Onderra : source en panne",
+                                       f"{st['name'] if st else sid} ne répond pas ({h['error']}). Prochain enregistrement : "
+                                       f"« {nxt['title']} » à {time.strftime('%d/%m %H:%M', time.localtime(nxt['start']))}."):
+                    h["notified"] = now
+            elif h.get("error"):
+                h["notified"] = prev.get("notified", 0)
         self.db.set("source_health", health)
         return health
 
@@ -164,6 +220,7 @@ class App:
 
     def _background(self) -> None:
         last_guide = last_pod = last_logo = last_health = last_sync = 0.0
+        last_backup_day = ""
         last_icy: dict[str, float] = {}
         last_try: dict[str, float] = {}
         last_rf: dict[str, float] = {}
@@ -189,6 +246,10 @@ class App:
                     artwork.fill_host_photos(self.db)
                     artwork.clean_shared_images(self.db)
                     artwork.cache_logos(self.db, self.data / "images")
+                day = time.strftime("%Y%m%d")
+                if day != last_backup_day and time.localtime().tm_hour >= 4:
+                    last_backup_day = day
+                    self.nightly_backup()
                 if now - last_sync > 300 and getattr(self, "sync_sources", None):
                     last_sync = now
                     self.sync_sources()
@@ -489,7 +550,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.patch("/api/stations/{sid}")
     def patch_station(sid: str, request: Request, patch: dict = Body(...)):
         station_or_404(sid)
-        if {"guide_provider", "guide_ref"} & set(patch):
+        if {"guide_provider", "guide_ref", "name", "url", "logo", "favicon"} & set(patch):
             require_admin(request)
         allowed = {"name", "url", "favicon", "logo", "favorite", "position", "always_buffer", "guide_provider", "guide_ref"}
         for k, v in patch.items():
@@ -538,6 +599,11 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                        + ". Cette radio n'a pas de flux internet de secours.")
                 raise HTTPException(409, {"message": msg, "busy": holder})
         return stt
+
+    @app.post("/api/notify/test")
+    def notify_test(request: Request):
+        require_admin(request)
+        return {"ok": core.notify("Onderra", "Test : les alertes d'enregistrement arriveront ici.")}
 
     @app.post("/api/recordings/{rid}/retry")
     def retry_recording(rid: int):
@@ -861,6 +927,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.post("/api/stations/{sid}/logo")
     async def station_logo_upload(sid: str, request: Request):
         """Logo choisi à la main (fichier image envoyé tel quel, 3 Mo au plus)."""
+        require_admin(request)
         station_or_404(sid)
         data = await request.body()
         url = artwork.save_image(core.data / "images", "own-" + artwork.safe_id(sid), data, keep=1)
@@ -870,7 +937,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return enrich(station_or_404(sid))
 
     @app.delete("/api/stations/{sid}/logo")
-    def station_logo_reset(sid: str):
+    def station_logo_reset(sid: str, request: Request):
+        require_admin(request)
         station_or_404(sid)
         db.x("UPDATE stations SET logo_custom=NULL WHERE id=?", (sid,))
         return enrich(station_or_404(sid))
@@ -961,8 +1029,26 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
 
     core.sync_sources = sync_sources
 
+    @app.get("/api/radio/unnamed")
+    def radio_unnamed():
+        """Stations FM sans nom RDS (« FM 97.3 »)."""
+        return [{"id": s["id"], "name": s["name"], "url": s["url"], "favorite": s["favorite"],
+                 "recordings": bool(db.one("SELECT 1 FROM recordings WHERE station_id=?", (s["id"],)))}
+                for s in db.q("SELECT id, name, url, favorite FROM stations ORDER BY name") if sdr.unnamed(s["name"])]
+
+    @app.post("/api/radio/unnamed/remove")
+    def radio_unnamed_remove(request: Request):
+        """Retire les stations FM sans nom (celles qui ont des enregistrements quittent seulement les favoris)."""
+        require_admin(request)
+        n = 0
+        for s in radio_unnamed():
+            del_station(s["id"])
+            n += 1
+        return {"count": n}
+
     @app.post("/api/radio/sync")
-    def radio_sync():
+    def radio_sync(request: Request):
+        require_admin(request)
         return sync_sources()
 
     @app.get("/api/dab/scan")
@@ -1011,6 +1097,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.post("/api/radio/add-found")
     def radio_add_found(request: Request, body: dict = Body(default={})):
         """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
+        require_admin(request)
         res = add_found(body.get("kind"), favorite=False)
         sync_sources()
         if background and res["added"]:
@@ -1106,7 +1193,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                             for r in rows[:30]]}
 
     @app.post("/api/stations/{sid}/directory")
-    def station_directory_link(sid: str, r: dict = Body(...)):
+    def station_directory_link(sid: str, request: Request, r: dict = Body(...)):
+        require_admin(request)
         st = station_or_404(sid)
         if not r.get("url") or not r.get("name"):
             raise HTTPException(400, "radio de l'annuaire manquante")
@@ -1289,7 +1377,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return out
 
     @app.post("/api/stations/{sid}/sources")
-    def station_source_add(sid: str, src: dict = Body(...)):
+    def station_source_add(sid: str, request: Request, src: dict = Body(...)):
+        require_admin(request)
         station_or_404(sid)
         url = (src.get("url") or "").strip()
         if not url.startswith(("http://", "https://", "dab://", "fm://")):
@@ -1320,7 +1409,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return enrich(station_or_404(sid))
 
     @app.delete("/api/stations/{sid}/sources")
-    def station_source_del(sid: str, url: str):
+    def station_source_del(sid: str, url: str, request: Request):
+        require_admin(request)
         st = station_or_404(sid)
         lst = [s for s in multisource.sources_of(st) if s["url"] != url]
         if not lst:
@@ -1330,7 +1420,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return station_sources(sid)
 
     @app.post("/api/stations/{sid}/merge")
-    def station_merge(sid: str, body: dict = Body(...)):
+    def station_merge(sid: str, request: Request, body: dict = Body(...)):
+        require_admin(request)
         other = body.get("other")
         station_or_404(sid)
         station_or_404(other)
@@ -1540,7 +1631,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
              (p["item"], float(p.get("position") or 0), p.get("duration"), 1 if p.get("done") else 0, time.time()))
         return {"ok": True}
 
-    @app.post("/api/stations/{sid}/logo")
+    @app.post("/api/stations/{sid}/logo/refresh")
     def refresh_logo(sid: str):
         st = station_or_404(sid)
         return {"logo": artwork.resolve_station_logo(db, st)}

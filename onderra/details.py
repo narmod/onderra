@@ -27,6 +27,7 @@ PERSON_OK = re.compile(r"journalist|animat|producteur|productrice|chroniqueu|hum
 SHOW_OK = re.compile(r"émission|radio|podcast|chronique|magazine|programme", re.I)
 MUSIC_OK = re.compile(r"chanteu|musicien|groupe|rappeu|compositeu|auteur-compositeur|DJ|disc-jockey|pianiste|"
                       r"guitariste|orchestre|interprète|rock|pop|jazz|rap|électro", re.I)
+HOSTED_BY = re.compile(r"\b(?:présentée?s?|animée?s?|produite?s?|imaginée?s?)\s+(?:et\s+\w+\s+)?par\s+((?:[A-ZÉÈ][\w'’-]+\s?){2,3}(?:(?:,|\bet\b)\s*(?:[A-ZÉÈ][\w'’-]+\s?){2,3})*)")
 GUESTS = re.compile(r"\binvit[ée]e?s?\s*(?:du jour|de la semaine)?\s*[:：-]\s*([^.\n]+)", re.I)
 GUEST_INLINE = re.compile(r"\b(?:avec|reçoit|recevons|accueille|en compagnie de)\s+((?:[A-ZÉÈ][\w'’-]+\s){1,3}[A-ZÉÈ][\w'’-]+)")
 
@@ -155,8 +156,19 @@ def collect(db, station: dict, entry: dict | None, track: dict | None, shared_ur
             if not desc and entry.get("url") and not shared_url:
                 desc = page_description(db, entry["url"], c)
             hosts = artwork.host_names(entry.get("hosts"))
+            wiki = show(db, entry["title"], station["name"], c)
+            if not hosts:  # animateur absent de la grille : même émission un autre jour, sinon Wikipédia / résumé
+                same = db.one("SELECT hosts FROM guide WHERE station_id=? AND title=? AND hosts IS NOT NULL AND hosts<>'' "
+                              "ORDER BY start DESC LIMIT 1", (station["id"], entry["title"]))
+                hosts = artwork.host_names(same["hosts"]) if same else []
+            if not hosts:
+                for text in ((wiki or {}).get("extract"), desc):
+                    m = HOSTED_BY.search(text or "")
+                    if m:
+                        hosts = [h.strip() for h in re.split(r",|\bet\b", m.group(1)) if len(h.split()) >= 2][:3]
+                        break
             out["show"] = {"title": entry["title"], "subtitle": entry.get("subtitle"), "description": desc,
-                           "url": entry.get("url"), "wiki": show(db, entry["title"], station["name"], c)}
+                           "url": entry.get("url"), "wiki": wiki}
             for h in hosts[:4]:
                 out["hosts"].append(person(db, h, c) or {"name": h})
             for g in guests_of(" ".join(x for x in (entry.get("subtitle"), desc) if x), hosts):

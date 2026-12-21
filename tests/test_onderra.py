@@ -937,3 +937,45 @@ def test_sync_sources(client):
     multisource.sync(db, [], set())
     assert "fm://104.3" in [x["url"] for x in multisource.sources_of(db.one("SELECT * FROM stations WHERE id='rtl'"))]
     core.tuners.shutdown()
+
+
+def test_reliability_batch(client, monkeypatch):
+    import httpx
+    from onderra import details, multisource, rflive
+    core, db = client.core, client.core.db
+    # 1) notification HA quand un enregistrement rate
+    sent = []
+    monkeypatch.setattr(httpx, "post", lambda url, json=None, headers=None, timeout=None: (sent.append((url, json)), type("R", (), {"status_code": 200})())[1])
+    client.put("/api/settings", json={"ha_url": "http://ha:8123", "ha_token": "t", "ha_notify": "notify.mobile_app_x"})
+    client.post("/api/stations", json={"id": "rmc", "name": "RMC", "url": "http://127.0.0.1:1/rmc.mp3"})
+    rid = db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES('rmc','GG',1,2,'recording',?)", (time.time(),))
+    core.recorder.export(rid)
+    assert sent and sent[-1][0] == "http://ha:8123/api/services/notify/mobile_app_x" and "GG" in sent[-1][1]["message"]
+    assert client.post("/api/notify/test").json()["ok"]
+    # 2) sauvegarde de nuit
+    name = core.nightly_backup()
+    assert name and (core.data / "sauvegardes" / name).exists() and core.nightly_backup() is None
+    # 3) tampon sur disque par défaut
+    assert core.buffer_dir == core.data / "buffer"
+    # 7) même flux en http et https : une seule fiche
+    client.post("/api/stations", json={"id": "rc1", "name": "Radio Courtoisie", "url": "http://x.example/courtoisie.mp3"})
+    client.post("/api/stations", json={"id": "rc2", "name": "Radio Courtoisie HD", "url": "https://x.example/courtoisie.mp3", "favorite": False, "separate": True})
+    multisource.sync(db, [], set())
+    assert len([1 for x in db.q("SELECT id FROM stations WHERE id IN ('rc1','rc2')")]) == 1
+    # 8) stations FM sans nom : listées puis retirées
+    client.post("/api/stations", json={"id": "fm-97-3", "name": "FM 97.3", "url": "fm://97.3", "favorite": False})
+    assert [u["id"] for u in client.get("/api/radio/unnamed").json()] == ["fm-97-3"]
+    assert client.post("/api/radio/unnamed/remove").json()["count"] == 1
+    # 6) animateur absent de la grille : repris d'un autre jour de la même émission
+    now = time.time()
+    db.x("INSERT INTO guide(station_id,start,end,title,hosts) VALUES('rmc',?,?,'Les Grandes Gueules','Alain Marschall, Olivier Truchot')", (now - 86400, now - 80000))
+    db.x("INSERT INTO guide(station_id,start,end,title) VALUES('rmc',?,?,'Les Grandes Gueules')", (now - 60, now + 3600))
+    monkeypatch.setattr(details, "person", lambda db, n, c, ok=None: {"name": n})
+    monkeypatch.setattr(details, "show", lambda db, t, s, c: None)
+    d = client.get("/api/stations/rmc/details").json()
+    assert [h["name"] for h in d["hosts"]] == ["Alain Marschall", "Olivier Truchot"]
+    # 5) format livemeta de Radio France
+    raw = {"steps": {"a": {"titleConcept": "Le 7/10", "title": "L'invité", "anime": "Nicolas Demorand", "start": 1797000000, "end": 1797003600}},
+           "levels": [{"items": ["a"], "position": 0}]}
+    assert rflive.parse(rflive.from_livemeta(raw))["now"]["hosts"] == "Nicolas Demorand"
+    core.tuners.shutdown()

@@ -17,13 +17,24 @@ SLUGS = {"FRANCEINTER": "franceinter", "FRANCEINFO": "franceinfo", "FRANCECULTUR
 UA = "Mozilla/5.0 (compatible; Onderra/0.4; +https://github.com/narmod/onderra)"
 
 
+# identifiants de l'ancien service public « livemeta » (sans clé) : essayé en dernier
+LIVEMETA = {"franceinter": 1, "franceinfo": 2, "francemusique": 4, "franceculture": 5, "mouv": 6, "fip": 7}
+
+
+WORKING: dict[str, str] = {}
+
+
 def urls(code: str) -> list[str]:
     slug = SLUGS.get(code, code.lower())
-    return [f"https://www.radiofrance.fr/{slug}/api/live/webradios/{slug}",
+    lm = LIVEMETA.get(slug)
+    return [f"https://www.radiofrance.fr/{slug}/api/live?",
+            f"https://www.radiofrance.fr/api/live-v2/webradios/{slug}",
+            f"https://www.radiofrance.fr/{slug}/api/live/webradios/{slug}",
             f"https://www.radiofrance.fr/{slug}/api/live",
             f"https://www.radiofrance.fr/api/live/{slug}",
             f"https://www.radiofrance.fr/{slug}/api/live?webradio={slug}",
-            f"https://www.radiofrance.fr/api/v2.1/stations/{slug}/live"]
+            f"https://www.radiofrance.fr/api/v2.1/stations/{slug}/live"] + \
+        ([f"https://api.radiofrance.fr/livemeta/pull/{lm}"] if lm else [])
 
 
 def _client() -> httpx.Client:
@@ -35,12 +46,18 @@ def fetch_raw(code: str, client: httpx.Client | None = None) -> dict | None:
     own = client is None
     c = client or _client()
     try:
-        for u in urls(code):
+        cand = urls(code)
+        if WORKING.get(code) in cand:  # l'adresse qui a marché la dernière fois d'abord
+            cand.insert(0, cand.pop(cand.index(WORKING[code])))
+        for u in cand:
             try:
                 r = c.get(u)
                 if r.status_code == 200:
                     data = r.json()
+                    if isinstance(data, dict) and "steps" in data and "levels" in data:
+                        data = from_livemeta(data)
                     if isinstance(data, dict) and ("now" in data or "next" in data):
+                        WORKING[code] = u
                         return data
             except (httpx.HTTPError, ValueError):
                 continue
@@ -147,6 +164,30 @@ def parse_step(d) -> dict | None:
         artist = ", ".join(a if isinstance(a, str) else (_text(a) or "") for a in artists if a) or None
         out["track"] = {"title": " – ".join(x for x in (artist, _text(song) or _text(song.get("release"))) if x) or title,
                         "image": out["image"]}
+    return out
+
+
+def from_livemeta(raw: dict) -> dict:
+    """Format « livemeta » (steps + levels) → {prev, now, next} ; le niveau le plus fin donne le morceau."""
+    steps = raw.get("steps") or {}
+    out: dict = {}
+
+    def conv(st: dict) -> dict:
+        concept = st.get("titleConcept") or st.get("conceptName")
+        return {"title": concept or st.get("title"), "secondLine": st.get("title") if concept else None,
+                "description": st.get("description") or st.get("expression"), "hosts": st.get("anime") or st.get("producer"),
+                "visual": st.get("visual"), "start": st.get("start"), "end": st.get("end"),
+                **({"song": {"title": st.get("title"), "interpreters": [st.get("authors") or st.get("performers")]}}
+                   if (st.get("authors") or st.get("performers")) and not concept else {})}
+
+    for lvl in raw.get("levels") or []:
+        items, pos = lvl.get("items") or [], lvl.get("position")
+        if not isinstance(pos, int) or not (0 <= pos < len(items)):
+            continue
+        for key, i in (("prev", pos - 1), ("now", pos), ("next", pos + 1)):
+            if 0 <= i < len(items) and items[i] in steps and key not in out:
+                out[key] = conv(steps[items[i]])
+        break  # premier niveau = émissions
     return out
 
 

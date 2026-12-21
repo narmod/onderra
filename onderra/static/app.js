@@ -1267,6 +1267,7 @@ views.admin = async (v, focus) => {
   const [data, dups, glog, keyFav, sets, rst] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => []),
     api("radio/key-favorites").catch(() => []), api("state").then((x) => x.settings || {}).catch(() => ({})),
     api("admin/reset").catch(() => ({ default_favorites: [], log: [], can_undo: false }))]);
+  const unnamed = await api("radio/unnamed").catch(() => []);
   S.admin = data;
   const KN = { dab: "DAB+", fm: "FM", web: "internet" };
   const PDEF = { listen: ["web", "dab", "fm"], record: ["web", "dab", "fm"], sport: ["fm", "dab", "web"] };
@@ -1304,6 +1305,10 @@ views.admin = async (v, focus) => {
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small" data-scanall>Tout scanner</button><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button><button class="btn ghost small" data-linkdir>Relier à l'annuaire</button></div></div>
       ${keyFavHtml}
+      ${unnamed.length ? `<details class="adm-box" style="margin-bottom:12px"><summary style="cursor:pointer;font-size:14px"><b>${unnamed.length} station(s) FM sans nom</b> (le RDS n'a rien donné) : les nommer ou les retirer</summary>
+        <div class="adm-list scroll-list" style="margin-top:8px">${unnamed.map((u) => `<div class="adm-row"><div class="adm-main"><b>${esc(u.name)}</b>${u.recordings ? '<small>a des enregistrements</small>' : ""}</div>
+          <div class="adm-act" style="gap:6px"><input data-unname="${esc(u.id)}" placeholder="Nom de la radio" style="width:150px"><button class="btn ghost small" data-unsave="${esc(u.id)}">Nommer</button></div></div>`).join("")}</div>
+        <button class="btn ghost small" data-unremove style="margin-top:8px">Retirer toutes les stations sans nom</button></details>` : ""}
       <div id="linkdir"></div>
       <div id="scanall"></div>
       <div class="adm-box" id="dabbox"><div class="spinner"></div></div></section>
@@ -1368,6 +1373,17 @@ views.admin = async (v, focus) => {
     }
     if ((b = t.closest("[data-rstdeffav]"))) {
       try { const r = await api("admin/reset/default-favorites", { method: "PUT" }); toast(`${r.count} radio(s) gardée(s) comme favoris par défaut`); } catch (err) { toast(err.message); }
+      return reload();
+    }
+    if ((b = t.closest("[data-unsave]"))) {
+      const id = b.dataset.unsave, name = v.querySelector(`[data-unname="${CSS.escape(id)}"]`).value.trim();
+      if (!name) return toast("Tapez le nom de la radio");
+      try { await api(`stations/${encodeURIComponent(id)}`, { method: "PATCH", body: { name } }); await api("radio/sync", { method: "POST" }).catch(() => {}); toast(`Nommée « ${name} » (rattachée si une radio porte ce nom)`); S.stations = await api("stations"); } catch (err) { toast(err.message); }
+      return reload();
+    }
+    if ((b = t.closest("[data-unremove]"))) {
+      if (!confirm(`Retirer les ${unnamed.length} stations FM sans nom ? Celles qui ont des enregistrements quittent seulement vos favoris. Une prochaine recherche FM pourra les retrouver.`)) return;
+      try { const r = await api("radio/unnamed/remove", { method: "POST" }); toast(`${r.count} station(s) retirée(s)`); S.stations = await api("stations"); } catch (err) { toast(err.message); }
       return reload();
     }
     if ((b = t.closest("[data-linkdir]"))) {
@@ -1907,6 +1923,7 @@ async function openSettings(skinsOnly = false) {
       <div class="field" style="flex:1"><label>Qualité des enregistrements</label><select name="record_kbps">${opt([48, 64, 96, 128], s.record_kbps, (x) => `${x} kbit/s (${Math.round(x * 0.45)} Mo/h)`)}</select></div></div>
     <div class="row"><div class="field" style="flex:1"><label>Préchargement</label><select name="preroll_minutes">${opt([2, 5, 10, 15, 30], s.preroll_minutes, (x) => x + " min avant")}</select></div>
       <div class="field" style="flex:1"><label>Garder une radio quittée (zapping)</label><select name="linger_minutes">${opt([5, 10, 20, 60, 180], s.linger_minutes, (x) => human(x * 60))}</select></div></div>
+    <label class="switch"><span><b>Tampon sur le disque</b><br><small class="muted">Le retour en arrière et les émissions en cours restent disponibles après un redémarrage ou une mise à jour d'Onderra. Prend effet au prochain redémarrage.</small></span><input type="checkbox" name="buffer_disk" ${s.buffer_disk !== false ? "checked" : ""}></label>
     <label class="switch"><span><b>Sport en direct par l'antenne</b><br><small class="muted">Pendant un match (repéré dans la grille), l'écoute passe en DAB+ ou FM quand la radio y est captée : quelques secondes de retard au lieu de 20 à 60 s. Les enregistrements restent sur internet.</small></span><input type="checkbox" name="sport_on_air" ${s.sport_on_air !== false ? "checked" : ""}></label>
     <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
       <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
@@ -1916,19 +1933,27 @@ async function openSettings(skinsOnly = false) {
     <div class="field"><label>Home Assistant (pour « Écouter sur… » avec Music Assistant)</label>
       <input name="ha_url" value="${esc(s.ha_url || "")}" placeholder="http://192.168.3.3:8123" inputmode="url">
       <input name="ha_token" type="password" style="margin-top:8px" placeholder="${s.ha_token ? "Jeton enregistré — coller pour remplacer" : "Jeton d'accès longue durée"}" autocomplete="off">
-      <div class="hint">Dans HA : votre profil › Sécurité › Jetons d'accès longue durée.</div></div>
+      <div class="hint">Dans HA : votre profil › Sécurité › Jetons d'accès longue durée.</div>
+      <input name="ha_notify" value="${esc(s.ha_notify || "")}" style="margin-top:8px" placeholder="Service de notification (ex. mobile_app_iphone)" autocomplete="off">
+      <div class="hint">Onderra prévient d'un enregistrement raté ou d'une radio qui ne répond plus. Vide : notification dans Home Assistant. <button class="btn ghost small" type="button" data-sheet-act="notifytest">Tester</button></div></div>
     <div class="field"><label>Adresse de l'app vue des enceintes et du podcast (ex. http://192.168.3.91:8790)</label><input name="base_url" value="${esc(s.base_url || "")}" placeholder="${esc(location.origin)}" inputmode="url"></div>
     <div class="field"><a class="btn ghost small" href="#/admin" data-sheet-act="admin">Administration › grilles, lecteurs sur mesure, mot de passe</a></div>
     <div class="row" style="justify-content:space-between;margin-top:6px"><span class="muted" style="font-size:13px">Onderra ${esc(st.version)}</span><button class="btn" data-sheet-act="save">Enregistrer</button></div>`,
   async (act, card) => {
     if (act === "install" && S.installEvt) { S.installEvt.prompt(); S.installEvt = null; closeSheet(); return; }
     if (act === "admin") { closeSheet(); return; }
+    if (act === "notifytest") {
+      try { await api("settings", { method: "PUT", body: { ha_notify: card.querySelector("[name=ha_notify]").value.trim() } }); const r = await api("notify/test", { method: "POST" }); toast(r.ok ? "Notification envoyée" : "Échec : vérifiez l'adresse, le jeton et le service"); } catch (e) { toast(e.message); }
+      return;
+    }
     if (act !== "save") return;
     const body = {};
     ["buffer_hours", "demand_minutes", "buffer_kbps", "record_kbps", "preroll_minutes", "linger_minutes"].forEach((k) => body[k] = +card.querySelector(`[name=${k}]`).value);
     body.sport_on_air = card.querySelector("[name=sport_on_air]").checked;
+    body.buffer_disk = card.querySelector("[name=buffer_disk]").checked;
     body.base_url = card.querySelector("[name=base_url]").value.trim();
     body.ha_url = card.querySelector("[name=ha_url]").value.trim();
+    body.ha_notify = card.querySelector("[name=ha_notify]").value.trim();
     const hat = card.querySelector("[name=ha_token]").value.trim(); if (hat) body.ha_token = hat;
     body.podcastindex_key = card.querySelector("[name=podcastindex_key]").value.trim();
     const pis = card.querySelector("[name=podcastindex_secret]").value.trim(); if (pis) body.podcastindex_secret = pis;
