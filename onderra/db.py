@@ -106,7 +106,12 @@ MIGRATIONS = [
     ("stations", "logo_file", "TEXT"),            # copie locale du logo trouvé (data/images)          # NULL = automatique (priorité des flux), « fixed » = source de la fiche
     ("podcasts", "auto_dl", "INTEGER DEFAULT 0"),   # garder les N derniers épisodes téléchargés
     ("episodes", "local_file", "TEXT"),            # épisode téléchargé (data/podcasts/…)
-    ("episodes", "dl", "TEXT"),                    # queued | downloading | done | error: …        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service
+    ("episodes", "dl", "TEXT"),
+    ("stations", "hidden", "INTEGER DEFAULT 0"),          # masquée des listes (Écouter, Grilles, zapping)
+    ("stations", "kbps", "INTEGER"),                       # qualité du tampon propre à la radio (NULL = réglage général)
+    ("stations", "margin_before", "INTEGER DEFAULT 0"),   # minutes ajoutées avant chaque enregistrement
+    ("stations", "margin_after", "INTEGER DEFAULT 0"),    # minutes ajoutées après
+    ("progress", "meta", "TEXT"),                          # titre, image, adresse : reprise sur un autre appareil                    # queued | downloading | done | error: …        # sources réellement utilisées : web, dab, fm, sport       # toutes les sources de la radio (JSON), url = celle en service
 ]
 
 

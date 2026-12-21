@@ -22,7 +22,7 @@ def call(method, path, body=None):
 stations = [("demo-inter", "France Inter"), ("demo-fip", "FIP"), ("demo-culture", "France Culture"),
             ("demo-nova", "Radio Nova"), ("demo-tsf", "TSF Jazz"), ("demo-meuh", "Radio Meuh")]
 for sid, name in stations:
-    call("POST", "stations", {"id": sid, "name": name, "url": stream})
+    call("POST", "stations", {"id": sid, "name": name, "url": f"{stream}?{sid}", "separate": True})
 call("PATCH", "stations/demo-inter", {"always_buffer": 1})
 for sid, _ in stations[:3]:
     call("POST", f"stations/{sid}/tune")
@@ -49,8 +49,8 @@ db.execute("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)
 db.execute("INSERT OR REPLACE INTO nowplaying(station_id,at,title) VALUES(?,?,?)", ("demo-tsf", now - 60, "Chet Baker – Almost Blue"))
 db.execute("INSERT INTO podcasts(id,feed_url,title,author,image) VALUES(1,'https://exemple/rss','Les Pieds sur terre','France Culture',NULL)")
 for i, t in enumerate(["Voisins de palier", "Le dernier bal", "La maison du bout du monde"]):
-    db.execute("INSERT INTO episodes VALUES(1,?,?,?,?,?,?,NULL)", (f"g{i}", t, now - i * 86400, "https://exemple/a.mp3", 1680, ""))
-db.execute("INSERT INTO progress VALUES('ep:1:g1', 600, 1680, 0, ?)", (now,))
+    db.execute("INSERT INTO episodes(podcast_id,guid,title,published,audio_url,duration,description,image) VALUES(1,?,?,?,?,?,?,NULL)", (f"g{i}", t, now - i * 86400, "https://exemple/a.mp3", 1680, ""))
+db.execute("INSERT INTO progress(item,position,duration,done,updated,meta) VALUES('ep:1:g1', 600, 1680, 0, ?, ?)", (now, json.dumps({'kind': 'episode', 'url': 'https://exemple/a.mp3', 'title': 'Histoires de voisins', 'sub': 'Les Pieds sur terre'})))
 db.commit()
 wd = str(dt.datetime.now().weekday())
 call("POST", "shows", {"station_id": "demo-tsf", "title": "Jazz à la maison", "days": "56", "start": "18:00", "duration": 60, "record": True})

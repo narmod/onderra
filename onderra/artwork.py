@@ -43,7 +43,7 @@ def domain(url: str | None) -> str:
     return host.removeprefix("www.").lower()
 
 
-def commons_png(file_url: str, width: int = 256) -> str:
+def commons_png(file_url: str, width: int = 512) -> str:
     """URL Special:FilePath de Commons → image PNG redimensionnée (aussi pour les SVG)."""
     name = file_url.rsplit("/", 1)[-1]
     return f"https://commons.wikimedia.org/wiki/Special:FilePath/{name}?width={width}"

@@ -1,7 +1,9 @@
 """Serveur web : API + web app installable."""
 from __future__ import annotations
 
+import json
 import logging
+import re
 import os
 import secrets
 import shutil
@@ -98,6 +100,11 @@ class App:
             self.db.x("DELETE FROM segments WHERE station_id=? AND seq=?", (g["station_id"], g["seq"]))
         if gone:
             log.info("%d segments du tampon disparus au redémarrage (retirés de l'index)", len(gone))
+        # logos HD : les logos Wikimedia passent de 256 à 512 px (copie locale refaite au prochain passage)
+        if not self.db.get("logos_hd_v1"):
+            self.db.x("UPDATE stations SET logo=REPLACE(logo, 'width=256', 'width=512'), logo_file=NULL "
+                      "WHERE logo LIKE '%Special:FilePath%width=256%'")
+            self.db.set("logos_hd_v1", True)
         # radios ajoutées avant qu'un lecteur de grille existe pour elles
         for st in self.db.q("SELECT id, name FROM stations WHERE guide_provider IS NULL"):
             ref = webgrids.guess(st["name"])
@@ -496,8 +503,11 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
 
     # ------------------------------------------------------------ stations
     @app.get("/api/stations")
-    def stations(all: bool = False):
-        rows = db.q("SELECT * FROM stations " + ("" if all else "WHERE favorite=1 ") +
+    def stations(all: bool = False, hidden: bool = False):
+        where = [] if all else ["favorite=1"]
+        if not all and not hidden:
+            where.append("COALESCE(hidden,0)=0")
+        rows = db.q("SELECT * FROM stations " + ("WHERE " + " AND ".join(where) + " " if where else "") +
                     "ORDER BY favorite DESC, position, name COLLATE NOCASE")
         return [enrich(r) for r in rows]
 
@@ -583,8 +593,13 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         station_or_404(sid)
         if {"guide_provider", "guide_ref", "name", "url", "logo", "favicon"} & set(patch):
             require_admin(request)
-        allowed = {"name", "url", "favicon", "logo", "favorite", "position", "always_buffer", "guide_provider", "guide_ref"}
+        allowed = {"name", "url", "favicon", "logo", "favorite", "position", "always_buffer", "guide_provider", "guide_ref",
+                   "hidden", "kbps", "margin_before", "margin_after"}
         for k, v in patch.items():
+            if k in {"margin_before", "margin_after"}:
+                v = max(0, min(60, int(v or 0)))
+            if k == "kbps":
+                v = int(v) if v and int(v) in (48, 64, 96, 128, 160, 192) else None
             if k in allowed:
                 db.x(f"UPDATE stations SET {k}=? WHERE id=?", (v, sid))
         if {"guide_provider", "guide_ref"} & set(patch):
@@ -1532,6 +1547,9 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         """Programmer un enregistrement, ou garder un extrait déjà dans le tampon."""
         st = station_or_404(r["station_id"])
         start, end = float(r["start"]), float(r["end"])
+        if not r.get("exact"):
+            start -= (st.get("margin_before") or 0) * 60
+            end += (st.get("margin_after") or 0) * 60
         if end <= start or end - start > 12 * 3600:
             raise HTTPException(400, "créneau invalide (12 h maximum)")
         rid = db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES(?,?,?,?,'scheduled',?)",
@@ -1696,11 +1714,199 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     # ------------------------------------------------------------ reprise de lecture
     @app.put("/api/progress")
     def put_progress(p: dict = Body(...)):
-        db.x("INSERT INTO progress(item,position,duration,done,updated) VALUES(?,?,?,?,?) "
+        meta = p.get("meta")
+        db.x("INSERT INTO progress(item,position,duration,done,updated,meta) VALUES(?,?,?,?,?,?) "
              "ON CONFLICT(item) DO UPDATE SET position=excluded.position, duration=excluded.duration, "
-             "done=excluded.done, updated=excluded.updated",
-             (p["item"], float(p.get("position") or 0), p.get("duration"), 1 if p.get("done") else 0, time.time()))
+             "done=excluded.done, updated=excluded.updated, meta=COALESCE(excluded.meta, progress.meta)",
+             (p["item"], float(p.get("position") or 0), p.get("duration"), 1 if p.get("done") else 0, time.time(),
+              json.dumps(meta, ensure_ascii=False) if isinstance(meta, dict) else None))
         return {"ok": True}
+
+    @app.get("/api/progress")
+    def get_progress(item: str):
+        return db.one("SELECT item, position, duration, done, updated FROM progress WHERE item=?", (item,)) or {}
+
+    @app.get("/api/progress/recent")
+    def recent_progress(limit: int = 6):
+        """Écoutes commencées et pas finies (podcasts, enregistrements) : reprise depuis n'importe quel appareil."""
+        out = []
+        for p in db.q("SELECT * FROM progress WHERE done=0 AND meta IS NOT NULL AND position>30 AND updated>? "
+                      "ORDER BY updated DESC LIMIT ?", (time.time() - 30 * 86400, max(1, min(30, limit)))):
+            try:
+                p["meta"] = json.loads(p["meta"])
+            except ValueError:
+                continue
+            if p["item"].startswith("rec:") and not db.one("SELECT 1 FROM recordings WHERE id=? AND status='done'",
+                                                           (int(p["item"][4:]),)):
+                continue
+            out.append(p)
+        return out
+
+    # ------------------------------------------------------------ recherche dans toute l'app
+    def _norm(s: str | None) -> str:
+        import unicodedata
+        s = unicodedata.normalize("NFKD", s or "")
+        return "".join(c for c in s if not unicodedata.combining(c)).lower()
+
+    @app.get("/api/search")
+    def search(q: str, limit: int = 20):
+        words = [w for w in _norm(q).split() if w]
+        if not words:
+            return {"stations": [], "shows": [], "podcasts": [], "episodes": [], "recordings": []}
+        hit = lambda *xs: all(w in _norm(" ".join(x or "" for x in xs)) for w in words)  # noqa: E731
+        now = time.time()
+        sts = [s for s in db.q("SELECT * FROM stations ORDER BY favorite DESC, position, name") if hit(s["name"], s.get("tags"))]
+        names = {s["id"]: s for s in db.q("SELECT id, name, favicon, logo, logo_file, logo_custom FROM stations")}
+        shows, seen = [], set()
+        for g in db.q("SELECT station_id, start, end, title, subtitle, hosts, description, image FROM guide "
+                      "WHERE end>? AND start<? ORDER BY start", (now - 86400, now + 8 * 86400)):
+            if g["station_id"] in names and hit(g["title"], g["subtitle"], g["hosts"]):
+                key = (g["station_id"], _norm(g["title"]))
+                if key in seen and g["start"] > now:  # une émission quotidienne : seulement sa prochaine diffusion
+                    continue
+                seen.add(key)
+                st = names[g["station_id"]]
+                g["station_name"] = st["name"]
+                g["station_art"] = st.get("logo_custom") or st.get("logo_file") or st.get("logo") or st.get("favicon")
+                shows.append(g)
+        shows.sort(key=lambda g: (g["end"] < now, abs(g["start"] - now)))
+        pods = [p for p in db.q("SELECT id, title, author, image FROM podcasts") if hit(p["title"], p["author"])]
+        eps = [e for e in db.q("SELECT e.podcast_id, e.guid, e.title, e.published, e.audio_url, e.duration, e.image, e.local_file, "
+                               "p.title podcast_title, p.image podcast_image FROM episodes e JOIN podcasts p ON p.id=e.podcast_id "
+                               "ORDER BY e.published DESC LIMIT 3000") if hit(e["title"], e["podcast_title"])]
+        recs = [r for r in db.q("SELECT r.*, s.name station_name FROM recordings r LEFT JOIN stations s ON s.id=r.station_id "
+                                "WHERE r.status IN ('done','scheduled','recording') ORDER BY r.start DESC LIMIT 2000")
+                if hit(r["title"], r["station_name"])]
+        return {"stations": [enrich(s) for s in sts[:limit]], "shows": shows[:limit], "podcasts": pods[:limit],
+                "episodes": eps[:limit], "recordings": recs[:limit]}
+
+    # ------------------------------------------------------------ partage d'un extrait
+    @app.post("/api/clips")
+    def make_clip(body: dict = Body(...), request: Request = None):
+        st = station_or_404(body["station_id"])
+        start, end = float(body["start"]), float(body["end"])
+        if not 5 <= end - start <= 600:
+            raise HTTPException(400, "extrait de 5 s à 10 min")
+        token = uuid.uuid4().hex[:16]
+        title = (body.get("title") or st["name"])[:150]
+        out = core.data / "clips" / f"{token}.m4a"
+        if not core.recorder.clip(st["id"], start, end, out, title):
+            raise HTTPException(409, "ce passage n'est plus (ou pas encore) dans le tampon")
+        clips = db.get("clips", []) or []
+        clips.append({"token": token, "title": title, "station": st["name"], "start": start, "end": end, "created": time.time()})
+        # ménage : 30 jours, 200 extraits au plus
+        keep = [c for c in clips if time.time() - c["created"] < 30 * 86400][-200:]
+        for c in clips:
+            if c not in keep:
+                (core.data / "clips" / f"{c['token']}.m4a").unlink(missing_ok=True)
+        db.set("clips", keep)
+        base = core.settings().get("base_url") or str(request.base_url).rstrip("/")
+        return {"token": token, "url": f"{base}/clip/{token}", "audio": f"{base}/clip/{token}.m4a", "title": title}
+
+    @app.get("/clip/{token}.m4a", include_in_schema=False)
+    def clip_audio(token: str):
+        if not re.fullmatch(r"[0-9a-f]{16}", token):
+            raise HTTPException(404)
+        f = core.data / "clips" / f"{token}.m4a"
+        if not f.exists():
+            raise HTTPException(404, "extrait expiré")
+        c = next((c for c in db.get("clips", []) or [] if c["token"] == token), {})
+        return FileResponse(f, media_type="audio/mp4", filename=f"{c.get('title') or 'extrait'}.m4a"[:120])
+
+    @app.get("/clip/{token}", include_in_schema=False)
+    def clip_page(token: str):
+        c = next((c for c in db.get("clips", []) or [] if c["token"] == token), None)
+        if not c or not (core.data / "clips" / f"{token}.m4a").exists():
+            raise HTTPException(404, "extrait expiré")
+        when = time.strftime("%d/%m/%Y à %H:%M", time.localtime(c["start"]))
+        html = (f"<!doctype html><html lang=fr><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                f"<title>{escape(c['title'])}</title><body style='font:16px system-ui;background:#0d0f16;color:#f3efe6;"
+                f"display:grid;place-items:center;min-height:90vh;margin:0'><div style='max-width:520px;padding:24px'>"
+                f"<p style='color:#f2b44c;letter-spacing:.1em;font-size:12px;text-transform:uppercase'>Extrait radio · Onderra</p>"
+                f"<h1 style='font:600 26px Georgia,serif;margin:0 0 6px'>{escape(c['title'])}</h1>"
+                f"<p style='color:#9a9aa8;margin:0 0 18px'>{escape(c['station'])} · {when} · {int(c['end'] - c['start'])} s</p>"
+                f"<audio controls src='{token}.m4a' style='width:100%'></audio>"
+                f"<p><a href='{token}.m4a' download style='color:#f2b44c'>Télécharger</a></p></div></body></html>")
+        return Response(html, media_type="text/html")
+
+    # ------------------------------------------------------------ réveil sur une enceinte (Music Assistant)
+    @app.get("/api/alarms")
+    def get_alarms():
+        return db.get("alarms", []) or []
+
+    @app.put("/api/alarms")
+    def put_alarms(alarms: list[dict] = Body(...), request: Request = None):
+        base = core.settings().get("base_url") or str(request.base_url).rstrip("/")
+        clean = []
+        for a in alarms:
+            if not re.fullmatch(r"\d{2}:\d{2}", a.get("time") or "") or not a.get("entity_id") or not a.get("station_id"):
+                raise HTTPException(400, "réveil incomplet : heure, radio et enceinte")
+            clean.append({"id": a.get("id") or uuid.uuid4().hex[:8], "time": a["time"], "days": a.get("days") or "01234",
+                          "station_id": a["station_id"], "entity_id": a["entity_id"], "enabled": bool(a.get("enabled", True)),
+                          "volume": max(5, min(100, int(a.get("volume") or 30))), "fade": bool(a.get("fade", True)),
+                          "base": base, "last": a.get("last")})
+        db.set("alarms", clean)
+        return clean
+
+    def fire_alarm(a: dict) -> None:
+        st = db.one("SELECT name FROM stations WHERE id=?", (a["station_id"],))
+        core.tuners.want(a["station_id"], "alarm", time.time() + 3600)
+        with core._act("alarm", f"Réveil : {st['name'] if st else a['station_id']} sur {a['entity_id']}") as act:
+            start = 0.12 if a.get("fade") else a["volume"] / 100
+            try:
+                ha_call("POST", "/api/services/media_player/volume_set", {"entity_id": a["entity_id"], "volume_level": start})
+            except HTTPException:
+                pass
+            url = f"{a['base']}/api/stations/{a['station_id']}/stream.ts"
+            try:
+                ha_call("POST", "/api/services/music_assistant/play_media",
+                        {"entity_id": a["entity_id"], "media_id": url, "media_type": "radio", "enqueue": "replace"})
+            except HTTPException:
+                ha_call("POST", "/api/services/media_player/play_media",
+                        {"entity_id": a["entity_id"], "media_content_id": url, "media_content_type": "music"})
+            if a.get("fade"):  # le son monte doucement sur 3 minutes
+                steps = 12
+                for i in range(1, steps + 1):
+                    if core._stop.wait(15):
+                        return
+                    lvl = start + (a["volume"] / 100 - start) * i / steps
+                    try:
+                        ha_call("POST", "/api/services/media_player/volume_set", {"entity_id": a["entity_id"], "volume_level": round(lvl, 2)})
+                    except HTTPException:
+                        break
+            act.result = "lancé"
+
+    def alarm_loop() -> None:
+        while not core._stop.wait(20):
+            try:
+                lt = time.localtime()
+                hhmm, wd, day = time.strftime("%H:%M", lt), str(lt.tm_wday), time.strftime("%Y%m%d", lt)
+                alarms = db.get("alarms", []) or []
+                changed = False
+                for a in alarms:
+                    if a.get("enabled") and a["time"] == hhmm and wd in a.get("days", "") and a.get("last") != day:
+                        a["last"] = day
+                        changed = True
+                        threading.Thread(target=lambda a=a: _safe(fire_alarm, a), daemon=True).start()
+                    # préchargement 2 min avant : le tampon est prêt quand l'enceinte démarre
+                    h, m = map(int, a["time"].split(":"))
+                    t0 = time.mktime(lt[:3] + (h, m, 0) + lt[6:])
+                    if a.get("enabled") and wd in a.get("days", "") and 0 < t0 - time.time() < 150:
+                        core.tuners.want(a["station_id"], "alarm", t0 + 600)
+                if changed:
+                    db.set("alarms", alarms)
+            except Exception:  # pragma: no cover
+                log.exception("réveil")
+
+    def _safe(fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:  # pragma: no cover
+            log.warning("réveil : %s", e)
+            core.notify("Onderra : réveil raté", str(e)[:200])
+
+    if background:
+        threading.Thread(target=alarm_loop, name="alarms", daemon=True).start()
 
     @app.post("/api/stations/{sid}/logo/refresh")
     def refresh_logo(sid: str):

@@ -365,7 +365,7 @@ class TunerManager:
         now = now or time.time()
         with self.lock:
             stations = {s["id"]: s for s in self.db.q(
-                "SELECT id,url,sources,codec,bitrate,always_buffer,source_mode FROM stations")}
+                "SELECT id,url,sources,codec,bitrate,always_buffer,source_mode,kbps FROM stations")}
             wanted = {sid for sid in stations if self.wanted(sid, now)}
             self.busy.clear()
             urls = self.choose_sources(stations, wanted, now)
@@ -421,11 +421,12 @@ class TunerManager:
                 st = stations[sid]
                 t = self.tuners.get(sid)
                 url = urls.get(sid, st["url"])
-                if t is None or t.url != url:
+                kb = int(st.get("kbps") or self.settings()["buffer_kbps"])
+                if t is None or t.url != url or getattr(t, "kbps", kb) != kb:
                     if t:
                         t.stop()
                         self.collect(t)
-                    t = Tuner(sid, url, self.root, int(self.settings()["buffer_kbps"]))
+                    t = Tuner(sid, url, self.root, kb)
                     self.tuners[sid] = t
                 if not t.running() and now >= t.next_try:
                     if sdr.is_sdr(url) and not sdr.ENGINE.ready() and not (url.startswith("dab://") and sdr.ENGINE.welle_running()):

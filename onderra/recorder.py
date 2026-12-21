@@ -67,12 +67,16 @@ class Recorder:
         pre = float(s["preroll_minutes"]) * 60
         tz = self.tz()
         # 1) programmer les enregistrements des émissions marquées « enregistrer »
-        for show in self.db.q("SELECT * FROM shows WHERE record=1"):
+        for show in self.db.q("SELECT sh.*, s.margin_before mb, s.margin_after ma FROM shows sh "
+                              "LEFT JOIN stations s ON s.id=sh.station_id WHERE sh.record=1"):
+            mb, ma = (show.get("mb") or 0) * 60, (show.get("ma") or 0) * 60
             for a, b in occurrences(show, now, now + 36 * 3600, tz):
-                if not self.db.one("SELECT 1 FROM recordings WHERE show_id=? AND start=?", (show["id"], a)):
+                # une diffusion = un enregistrement, même si les marges changent entre-temps
+                if not self.db.one("SELECT 1 FROM recordings WHERE show_id=? AND start>? AND start<?",
+                                   (show["id"], a - 3600, a + 60)):
                     self.db.x("INSERT OR IGNORE INTO recordings(station_id,show_id,title,start,end,status,created) "
                               "VALUES(?,?,?,?,?,'scheduled',?)",
-                              (show["station_id"], show["id"], show["title"], a, b, now))
+                              (show["station_id"], show["id"], show["title"], a - mb, b + ma, now))
         # 2) préchargement : émissions préférées et enregistrements à venir
         for show in self.db.q("SELECT * FROM shows WHERE favorite=1 OR record=1"):
             for a, b in occurrences(show, now - 6 * 3600, now + pre + 60, tz):
@@ -203,6 +207,23 @@ class Recorder:
                           (name, out.stat().st_size,
                            f"{int(gaps // 60)} min manquantes (flux coupé{why})" if gaps > 60 else None, rec_id))
             return self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
+
+    def clip(self, station_id: str, start: float, end: float, out: Path, title: str) -> bool:
+        """Extrait du tampon un passage court (partage) en .m4a."""
+        segs = [sg for sg in self.tuners.segments(station_id, start, end)
+                if (self.tuners.root / sg["file"]).exists()]
+        if not segs:
+            return False
+        out.parent.mkdir(parents=True, exist_ok=True)
+        lst = out.with_suffix(".txt")
+        lst.write_text("".join(f"file '{(self.tuners.root / sg['file']).as_posix()}'\n" for sg in segs))
+        offset = max(0.0, start - segs[0]["start"])
+        cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+               "-f", "concat", "-safe", "0", "-i", str(lst), "-ss", f"{offset:.2f}", "-t", f"{end - start:.2f}",
+               "-vn", "-c:a", "aac", "-b:a", "96k", "-metadata", f"title={title}", "-movflags", "+faststart", str(out)]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        lst.unlink(missing_ok=True)
+        return p.returncode == 0 and out.exists()
 
     def delete(self, rec_id: int) -> None:
         shutil.rmtree(self.parts_dir(rec_id), ignore_errors=True)

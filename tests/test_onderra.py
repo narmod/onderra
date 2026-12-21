@@ -994,3 +994,54 @@ def test_activity_panel(client):
     assert "Grosses Têtes" in rec["label"] and 40 <= rec["progress"] <= 60
     assert act["recent"][0]["result"] == "42 émissions"
     core.tuners.shutdown()
+
+
+def test_options_search_progress_alarms(client):
+    st = client.post("/api/stations", json={"name": "Radio Essai", "url": "http://127.0.0.1:1/x", "id": "custom-essai"}).json()
+    sid = st["id"]
+    # options par radio : masquée, qualité, marges
+    r = client.patch(f"/api/stations/{sid}", json={"hidden": 1, "kbps": 128, "margin_before": 2, "margin_after": 99}).json()
+    assert r["hidden"] == 1 and r["kbps"] == 128 and r["margin_before"] == 2 and r["margin_after"] == 60
+    assert sid not in [s["id"] for s in client.get("/api/stations").json()]
+    assert sid in [s["id"] for s in client.get("/api/stations?hidden=true").json()]
+    client.patch(f"/api/stations/{sid}", json={"margin_after": 5})
+    t = time.time() + 3600
+    rec = client.post("/api/recordings", json={"station_id": sid, "start": t, "end": t + 600, "title": "Le Journal"}).json()
+    assert rec["start"] == pytest.approx(t - 120) and rec["end"] == pytest.approx(t + 900)
+    exact = client.post("/api/recordings", json={"station_id": sid, "start": t, "end": t + 600, "exact": True}).json()
+    assert exact["start"] == pytest.approx(t)
+    # émission enregistrée à chaque fois : marges appliquées, une seule fois par diffusion
+    sh = client.post("/api/shows", json={"station_id": sid, "title": "Matinale", "days": "0123456", "start": "07:00", "duration": 60, "record": 1, "keep": 3}).json()
+    client.core.recorder.tick()
+    client.core.recorder.tick()
+    rs = [x for x in client.get("/api/recordings").json() if x.get("show_id") == sh["id"]]
+    assert rs and all(round(x["end"] - x["start"]) == 3600 + 120 + 300 for x in rs)
+    assert len({round(x["start"]) for x in rs}) == len(rs)
+    # recherche globale, sans accents ni majuscules
+    res = client.get("/api/search?q=essai").json()
+    assert [s["id"] for s in res["stations"]] == [sid]
+    assert [x["title"] for x in client.get("/api/search?q=journal").json()["recordings"]] == ["Le Journal"]
+    # reprise entre appareils
+    client.put("/api/progress", json={"item": "ep:1:abc", "position": 125, "duration": 3000, "meta": {"kind": "episode", "url": "http://x/a.mp3", "title": "Épisode"}})
+    assert client.get("/api/progress?item=ep:1:abc").json()["position"] == 125
+    rec_ = client.get("/api/progress/recent").json()
+    assert rec_[0]["meta"]["title"] == "Épisode"
+    # réveils
+    assert client.put("/api/alarms", json=[{"time": "7h", "station_id": sid, "entity_id": "media_player.x"}]).status_code == 400
+    a = client.put("/api/alarms", json=[{"time": "07:00", "days": "01234", "station_id": sid, "entity_id": "media_player.salon", "volume": 300}]).json()
+    assert a[0]["volume"] == 100 and a[0]["id"] and client.get("/api/alarms").json()[0]["time"] == "07:00"
+
+
+def test_share_clip(client, station):
+    st = client.post("/api/stations", json={"name": "Clip FM", "url": station, "id": "custom-clip"}).json()
+    client.core.tuners.touch(st["id"])
+    wait_segments(client.core, st["id"], 3)
+    segs = client.core.tuners.segments(st["id"])
+    a = segs[0]["start"]
+    assert client.post("/api/clips", json={"station_id": st["id"], "start": a, "end": a + 2}).status_code == 400
+    r = client.post("/api/clips", json={"station_id": st["id"], "start": a + 1, "end": a + 9, "title": "Extrait"})
+    assert r.status_code == 200, r.text
+    tok = r.json()["token"]
+    assert client.get(f"/clip/{tok}.m4a").status_code == 200
+    assert "Extrait" in client.get(f"/clip/{tok}").text
+    assert client.get("/clip/0000000000000000").status_code == 404
