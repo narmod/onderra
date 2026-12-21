@@ -5,6 +5,7 @@ import calendar
 import datetime as dt
 import logging
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 
@@ -413,7 +414,24 @@ def guide_log(db: DB, station: dict, provider: str | None, count: int, error: st
     db.set("guide_log", log[-LOG_MAX:])
 
 
+_guide_locks: dict[str, threading.Lock] = {}
+_guide_locks_guard = threading.Lock()
+
+
 def refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
+    """Une seule recherche à la fois par radio : deux recherches mêlées écrasaient un bon résultat par un échec."""
+    with _guide_locks_guard:
+        lock = _guide_locks.setdefault(station["id"], threading.Lock())
+    if not lock.acquire(blocking=False):
+        return "déjà en cours"
+    try:
+        fresh = db.one("SELECT * FROM stations WHERE id=?", (station["id"],))
+        return _refresh_guide_status(db, dict(fresh) if fresh else station, settings)
+    finally:
+        lock.release()
+
+
+def _refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
     """Rafraîchit la grille d'une radio, essaie une autre source si rien n'est trouvé, et note tout."""
     prov = station.get("guide_provider")
     from . import sdr
@@ -455,6 +473,11 @@ def refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
     if err and not n:
         db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": 0, "error": err})
         return f"erreur : {err}"
+    if not n:
+        # la grille déjà en base compte : on n'affiche pas « rien trouvé » s'il reste des émissions à venir
+        up = db.one("SELECT COUNT(*) AS c FROM guide WHERE station_id=? AND end>?", (station["id"], time.time()))
+        if up and up["c"]:
+            n = up["c"]
     db.set(f"guide_status:{station['id']}", {"at": time.time(), "count": n,
                                               **({} if n else {"error": "aucune émission trouvée : nouvel essai dans 30 min"})})
     return n
