@@ -1,0 +1,387 @@
+/* Onderra : mode Poste — dix postes d'époque dessinés en CSS */
+body.poste-on .top, body.poste-on .tabs, body.poste-on .mini { display: none !important; }
+body.poste-on main { margin: 0 !important; padding: 0 !important; max-width: none !important; }
+.poste-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px 9px 12px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--card); color: var(--text); font-weight: 600; font-size: 14.5px; text-decoration: none; flex: none; }
+.poste-btn svg { width: 22px; height: 22px; fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linecap: round; }
+.phead-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+
+.pz { --amb: #17120d; min-height: 100vh; box-sizing: border-box; padding: calc(12px + var(--safe-t, 0px)) 16px calc(16px + var(--safe-b, 0px));
+  display: flex; flex-direction: column; gap: 12px; color: #f1e8da; background: var(--amb); font-family: var(--sans, system-ui, sans-serif); }
+.pz[data-skin=tsf] { --amb: radial-gradient(ellipse at 50% 30%, #3b2a1b, #140e09 75%); }
+.pz[data-skin=transistor] { --amb: radial-gradient(ellipse at 50% 30%, #3a3a2e, #12120e 75%); }
+.pz[data-skin=auto72], .pz[data-skin=auto93], .pz[data-skin=auto05] { --amb: #0b0b0c; }
+.pz[data-skin=hifi] { --amb: radial-gradient(ellipse at 50% 20%, #2c2621, #0e0c0a 75%); }
+.pz[data-skin=boombox] { --amb: linear-gradient(180deg, #23202b, #0d0c11); }
+.pz[data-skin=chaine] { --amb: radial-gradient(ellipse at 50% 30%, #1d2533, #090b10 75%); }
+.pz[data-skin=dab] { --amb: radial-gradient(ellipse at 50% 20%, #e9e4da, #bdb5a6 80%); color: #2a241c; }
+.pz[data-skin=ecran] { --amb: radial-gradient(ellipse at 50% 10%, #1a2130, #06070a 70%); }
+.pz-head { display: flex; align-items: center; gap: 12px; }
+.pz-x { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; color: inherit; text-decoration: none; border: 1px solid rgba(128,128,128,.35); font-size: 18px; }
+.pz-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pz-title b { font: 600 20px var(--serif, Georgia, serif); }
+.pz-title span { font-size: 13px; opacity: .7; }
+.pz-pick { padding: 10px 16px; border-radius: 999px; border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.12); color: inherit; font-weight: 600; font-size: 14px; }
+.pz-skins { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+.pz-skins button { text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(128,128,128,.35); background: rgba(128,128,128,.1); color: inherit; display: flex; flex-direction: column; gap: 2px; }
+.pz-skins button b { font-size: 12px; opacity: .7; }
+.pz-skins button.on { border-color: #e0a64a; background: rgba(224,166,74,.18); }
+.pz-stage { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
+.pz-fit { position: relative; flex: none; }
+.pz-scale { position: absolute; left: 0; top: 0; width: var(--w); height: var(--h); transform-origin: 0 0; }
+.pz-empty { text-align: center; opacity: .8; font-size: 14px; }
+.pz-now { text-align: center; min-height: 40px; display: flex; flex-direction: column; gap: 2px; }
+.pz-now b { font-size: 16px; }
+.pz-now span { font-size: 13.5px; opacity: .72; }
+.pz-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 18px; }
+.pz-bar button { color: inherit; border: 1px solid rgba(128,128,128,.4); background: rgba(128,128,128,.12); border-radius: 999px; font-weight: 600; min-height: 44px; }
+.pz-bar .seg { display: flex; padding: 3px; border-radius: 999px; background: rgba(128,128,128,.14); }
+.pz-bar .seg button { border: 0; background: none; padding: 0 14px; font-size: 14px; }
+.pz-bar .seg button small { opacity: .6; font-weight: 500; }
+.pz-bar .seg button.on, .pz-bar button.on { background: #e0a64a; color: #1b1208; border-color: #e0a64a; }
+.pz-main { display: flex; gap: 8px; align-items: center; }
+.pz-main button { width: 52px; height: 52px; font-size: 26px; line-height: 1; }
+.pz-main .pw { width: 64px; height: 64px; font-size: 22px; background: #e0a64a; color: #1b1208; border-color: #e0a64a; }
+.pz-bar .txt { padding: 0 16px; font-size: 14px; width: auto; }
+.pz-mems { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.pz-mems .m { width: 44px; padding: 0; }
+.pz-mems .m.armed { border-color: #e0a64a; animation: pzblink 1s steps(2) infinite; }
+.pz-opts { display: flex; gap: 8px; }
+@keyframes pzblink { 50% { opacity: .45; } }
+@keyframes pzmarq { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+@keyframes pzspin { to { transform: rotate(360deg); } }
+@keyframes pzbar { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(1); } }
+@keyframes pzglow { from { opacity: .82; } to { opacity: 1; } }
+
+/* pièces communes */
+.pz-p { position: relative; width: 100%; height: 100%; box-sizing: border-box; font-family: "Helvetica Neue", Arial, sans-serif; user-select: none; -webkit-user-select: none; }
+.pz-p button { font: inherit; color: inherit; cursor: pointer; padding: 0; border: 0; background: none; }
+.pz-dial { position: relative; height: 100%; cursor: ew-resize; touch-action: none; }
+.pz-nums { position: absolute; left: 0; right: 0; top: 6%; height: 1.2em; }
+.pz-num { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.pz-minor { position: absolute; left: 0; right: 0; top: 24%; height: 9%; border-bottom: 1px solid currentColor;
+  background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 12px); opacity: .7; }
+.pz-names { position: absolute; left: 0; right: 0; top: 42%; bottom: 0; }
+.pz-st { position: absolute; transform: translateX(-50%); white-space: nowrap; font-size: .82em; }
+.pz-needle { position: absolute; top: 3%; bottom: 3%; width: 3px; margin-left: -1.5px; transition: left .55s cubic-bezier(.25,.8,.3,1); pointer-events: none; }
+.pz-knob { position: relative; width: var(--sz, 90px); height: var(--sz, 90px); border-radius: 50%; flex: none; }
+.pz-knob .cap { position: absolute; inset: 0; border-radius: 50%; transform: rotate(var(--r)); transition: transform .55s cubic-bezier(.25,.8,.3,1); }
+.pz-knob .cap::after { content: ""; position: absolute; left: 50%; top: 9%; width: 4px; height: 22%; margin-left: -2px; border-radius: 2px; background: var(--mark, #f3e3c0); }
+.pz-knob .h { position: absolute; top: 0; bottom: 0; z-index: 2; border-radius: 0; }
+.pz-knob .h.l { left: 0; width: 50%; border-radius: 999px 0 0 999px; }
+.pz-knob .h.r { right: 0; width: 50%; border-radius: 0 999px 999px 0; }
+.pz-knob .h.all { left: 0; right: 0; border-radius: 50%; }
+.pz-knob .h:focus-visible, .pz-p button:focus-visible { outline: 3px solid #ffb84d; outline-offset: 2px; }
+.pz-seg { position: relative; display: inline-block; font-family: "DejaVu Sans Mono", "Courier New", ui-monospace, monospace; font-style: italic; font-weight: 700; white-space: pre; }
+.pz-seg .g { opacity: .07; }
+.pz-seg .t { position: absolute; left: 0; top: 0; }
+.pz-marq { display: block; overflow: hidden; white-space: nowrap; }
+.pz-marq span { display: inline-block; }
+.pz-marq .run { padding-left: 100%; animation: pzmarq 16s linear infinite; }
+.pz-logo { display: grid; place-items: center; background: #fff center/contain no-repeat; color: #333; font-weight: 700; }
+.pz-sig { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
+.pz-sig i { width: 4px; background: currentColor; opacity: .25; border-radius: 1px; }
+.pz-sig i.on { opacity: 1; }
+
+/* 1 — poste à lampes 1955 : ébénisterie, cadran de verre crème éclairé, œil magique, touches ivoire */
+.tsf { padding: 46px 50px 40px; border-radius: 150px 150px 30px 30px / 110px 110px 30px 30px;
+  background: repeating-linear-gradient(91deg, rgba(0,0,0,.13) 0 2px, rgba(255,220,170,.05) 2px 7px, rgba(0,0,0,.07) 7px 11px, transparent 11px 19px), #5d3519;
+  box-shadow: inset 0 3px 0 rgba(255,230,190,.25), inset 0 -10px 0 rgba(0,0,0,.35), inset 0 0 0 10px #4a2a13, inset 0 0 0 13px #b88a4a, 0 40px 80px rgba(0,0,0,.65);
+  display: flex; flex-direction: column; gap: 22px; }
+.tsf .glass { position: relative; height: 190px; border-radius: 14px; background: linear-gradient(180deg, #e7d6ad, #f3e7c6 45%, #dcc79a);
+  border: 7px solid #c9a45e; box-shadow: inset 0 0 50px rgba(120,70,10,.45), 0 3px 0 #6e4b1d; color: #4a3014; padding: 0 30px; overflow: hidden; }
+.tsf.lit .glass { background: radial-gradient(ellipse at 50% 70%, #fff2c8, #ecd59f 55%, #cfae6c); animation: pzglow 3s ease-in-out infinite alternate; }
+.tsf .glass .pz-dial { margin: 0; height: 150px; font: 600 15px Georgia, serif; }
+.tsf .glass .pz-num { font: 700 14px Georgia, serif; }
+.tsf .glass .pz-st { font: italic 500 14px Georgia, serif; color: #5a3a17; }
+.tsf .glass .pz-st.on { color: #a3180e; font-weight: 700; }
+.tsf .pz-needle { background: linear-gradient(#e33, #a10); box-shadow: 0 0 8px rgba(200,30,10,.7); width: 4px; }
+.tsf .bands { position: absolute; left: 30px; right: 30px; bottom: 8px; display: flex; justify-content: center; gap: 28px; }
+.tsf .bands .bl { font: 700 11px Arial; letter-spacing: .25em; color: #7a5a2c; }
+.tsf .bands .bl.on { color: #a3180e; }
+.tsf .shine { position: absolute; inset: 0; background: linear-gradient(170deg, rgba(255,255,255,.45), transparent 30%, transparent 70%, rgba(255,255,255,.12)); pointer-events: none; }
+.tsf .mid { display: flex; gap: 26px; flex: 1; }
+.tsf .cloth { flex: 1; border-radius: 12px; border: 6px solid #3c2210; position: relative;
+  background: repeating-linear-gradient(0deg, rgba(70,45,20,.35) 0 2px, transparent 2px 5px), repeating-linear-gradient(90deg, rgba(212,175,90,.5) 0 1px, transparent 1px 4px), #b59a6d;
+  box-shadow: inset 0 0 30px rgba(0,0,0,.55); }
+.tsf .cloth::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 46px, #4a2a13 46px 54px); border-radius: 6px; }
+.tsf .ts-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 8px 26px; border-radius: 30px;
+  background: linear-gradient(#f0d48b, #b6893a 55%, #e9c977); color: #4a2b0a; font: italic 700 28px Georgia, serif; box-shadow: 0 4px 10px rgba(0,0,0,.5), inset 0 1px 0 #fff3c4; }
+.tsf .side { width: 280px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.tsf .eye { width: 70px; height: 70px; border-radius: 50%; background: radial-gradient(circle, #222 30%, #000 70%), #111; border: 5px solid #c9a45e; position: relative; overflow: hidden; box-shadow: 0 2px 6px rgba(0,0,0,.6); }
+.tsf .eye i { position: absolute; inset: 8px; border-radius: 50%; background: conic-gradient(from 0deg, #4dff7a calc(var(--s) * 330deg), #0b3d17 0); filter: blur(.6px); opacity: .9; mask: radial-gradient(circle, transparent 28%, #000 30%); -webkit-mask: radial-gradient(circle, transparent 28%, #000 30%); }
+.tsf .lbl { font: italic 700 20px Georgia, serif; color: #f6e5bd; text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: 0 1px 0 #000; }
+.tsf .lbl2 { font-size: 13px; color: #e4cfa4; text-align: center; height: 34px; overflow: hidden; }
+.tsf .knobs { display: flex; gap: 34px; margin-top: auto; }
+.tsf .pz-knob.bake { --sz: 96px; }
+.tsf .pz-knob.bake .cap { background: repeating-conic-gradient(from 0deg, #2a1a10 0 6deg, #3d281a 6deg 12deg); box-shadow: 0 8px 14px rgba(0,0,0,.6), inset 0 0 0 14px #2c1c12, inset 0 0 0 17px #c9a45e; }
+.tsf .pz-knob.bake .cap::before { content: ""; position: absolute; inset: 20px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #6a4a33, #23150c); }
+.tsf .kl { display: flex; gap: 70px; font: 700 11px Arial; letter-spacing: .2em; color: #e0c48c; text-transform: uppercase; }
+.tsf .keys { display: flex; justify-content: center; gap: 4px; padding: 10px 14px 14px; border-radius: 10px; background: linear-gradient(#c9a45e, #8a6527); box-shadow: inset 0 2px 0 #f2d796; }
+.tsf .keys button { width: 132px; height: 54px; border-radius: 4px 4px 9px 9px; background: linear-gradient(#fffaf0, #eadfc6 60%, #cdbd9c); color: #3b2a16; font: 700 15px Georgia, serif;
+  box-shadow: 0 7px 0 #9c8a65, 0 9px 10px rgba(0,0,0,.5); transition: transform .08s, box-shadow .08s; }
+.tsf .keys button.down, .tsf .keys button:active { transform: translateY(6px); box-shadow: 0 1px 0 #9c8a65, 0 2px 4px rgba(0,0,0,.5); }
+.tsf .foot { position: absolute; bottom: -14px; width: 120px; height: 16px; border-radius: 0 0 12px 12px; background: #2b180a; }
+.tsf .foot.l { left: 90px; } .tsf .foot.r { right: 90px; }
+
+/* 2 — transistor 1966 : étui cuir surpiqué, grille chromée perforée, molette sur le flanc */
+.transistor { padding: 40px 70px 30px 30px; }
+.transistor .strap { position: absolute; left: 160px; right: 220px; top: 0; height: 60px; border: 14px solid #5a3415; border-bottom: 0; border-radius: 40px 40px 0 0; }
+.transistor .case { position: absolute; left: 30px; right: 60px; top: 46px; bottom: 20px; border-radius: 34px; padding: 22px;
+  background: radial-gradient(circle at 30% 20%, rgba(255,220,170,.18), transparent 60%), #8e5626;
+  box-shadow: inset 0 0 0 4px #6f3f18, inset 0 0 0 7px transparent, inset 0 0 0 9px rgba(255,230,190,.25), 0 30px 60px rgba(0,0,0,.6); }
+.transistor .case::before { content: ""; position: absolute; inset: 12px; border-radius: 26px; border: 2px dashed rgba(255,225,180,.55); pointer-events: none; }
+.transistor .face { position: relative; height: 100%; border-radius: 18px; display: flex; gap: 22px; padding: 22px;
+  background: linear-gradient(135deg, #f4f4f2, #b9bcc0 40%, #eceeef 55%, #9ea2a7); box-shadow: inset 0 2px 0 #fff, inset 0 -3px 0 rgba(0,0,0,.25), 0 4px 10px rgba(0,0,0,.4); }
+.transistor .grille { flex: 1; border-radius: 12px; position: relative; background: radial-gradient(circle, #1b1b1d 2.1px, transparent 2.6px) 0 0/11px 11px, linear-gradient(135deg, #e6e8ea, #a8acb1);
+  box-shadow: inset 0 2px 8px rgba(0,0,0,.35); }
+.transistor .plate { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 20px; border-radius: 6px; background: linear-gradient(#d7b56b, #9b7428); color: #2a1a05;
+  font: 800 22px "Arial Black", Arial; letter-spacing: .15em; text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+.transistor .plate small { display: block; font: 700 9px Arial; letter-spacing: .3em; }
+.transistor .right { width: 430px; display: flex; flex-direction: column; gap: 12px; }
+.transistor .win { height: 150px; border-radius: 10px; background: linear-gradient(#fbf9ef, #e8e1c8); border: 4px solid #2c2c2e; padding: 0 18px; color: #1f2a44; box-shadow: inset 0 3px 10px rgba(0,0,0,.25); overflow: hidden; }
+.transistor .win .pz-num { font: 700 13px Arial; }
+.transistor .win .pz-st { font: 600 12.5px Arial; color: #29406b; }
+.transistor .win .pz-st.on { color: #c21a12; }
+.transistor .pz-needle { background: #c21a12; }
+.transistor .info { display: flex; flex-direction: column; color: #222; }
+.transistor .info b { font: 800 22px Arial; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.transistor .info span { font-size: 14px; color: #333; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.transistor .slide { display: flex; background: #2c2c2e; border-radius: 8px; padding: 4px; gap: 4px; }
+.transistor .slide .sb { flex: 1; height: 40px; border-radius: 5px; color: #9aa; font: 800 13px Arial; letter-spacing: .15em; }
+.transistor .slide .sb.on { background: linear-gradient(#f4f4f2, #aeb2b6); color: #111; box-shadow: 0 2px 4px rgba(0,0,0,.5); }
+.transistor .tr-row { display: flex; gap: 10px; margin-top: auto; }
+.transistor .push { flex: 1; height: 50px; border-radius: 25px; background: linear-gradient(#3a3a3c, #161617); color: #eee; font: 800 13px Arial; letter-spacing: .12em; box-shadow: 0 4px 0 #000, inset 0 1px 0 #666; }
+.transistor .push.on, .transistor .push:active { transform: translateY(3px); box-shadow: 0 1px 0 #000; color: #ffcf6b; }
+.transistor .wheel { position: absolute; right: 20px; top: 170px; width: 52px; height: 300px; border-radius: 14px; overflow: hidden;
+  background: linear-gradient(90deg, #555, #ddd 40%, #fff 50%, #999 75%, #444); box-shadow: 0 6px 14px rgba(0,0,0,.6); }
+.transistor .wheel i { position: absolute; inset: 0; background: repeating-linear-gradient(180deg, rgba(0,0,0,.4) 0 2px, transparent 2px 12px); background-position: 0 var(--o); transition: background-position .5s; pointer-events: none; }
+.transistor .wheel .h { position: absolute; left: 0; right: 0; height: 50%; z-index: 2; }
+.transistor .wheel .t { top: 0; } .transistor .wheel .b { bottom: 0; }
+
+/* 3 — autoradio 1972 : façade chromée dans la planche de bord, boutons poussoirs mécaniques */
+.auto72 .dash { position: absolute; inset: 0; border-radius: 30px; padding: 40px 60px; box-sizing: border-box;
+  background: repeating-linear-gradient(45deg, rgba(255,255,255,.025) 0 2px, transparent 2px 5px), #1c1a19; box-shadow: inset 0 10px 30px rgba(0,0,0,.8), inset 0 -2px 0 #333; }
+.auto72 .vent { position: absolute; top: 24px; width: 220px; height: 70px; border-radius: 10px; background: repeating-linear-gradient(180deg, #0c0c0c 0 6px, #2a2826 6px 10px); box-shadow: inset 0 0 0 3px #3a3734; }
+.auto72 .vent.l { left: 120px; } .auto72 .vent.r { right: 120px; }
+.auto72 .face { position: absolute; left: 120px; right: 120px; top: 120px; height: 230px; border-radius: 12px; display: flex; align-items: center; gap: 18px; padding: 0 18px;
+  background: linear-gradient(180deg, #f5f6f7, #9fa3a8 18%, #e9ebec 32%, #8f9398 60%, #d6d8da 86%, #7d8186); box-shadow: 0 4px 12px rgba(0,0,0,.8), inset 0 1px 0 #fff; }
+.auto72 .pz-knob.chrome { --sz: 96px; }
+.auto72 .pz-knob.chrome .cap { background: repeating-conic-gradient(#cfd2d6 0 5deg, #7c8086 5deg 10deg); box-shadow: 0 6px 10px rgba(0,0,0,.7), inset 0 0 0 10px #a6aab0, inset 0 0 0 12px #575b60; --mark: #111; }
+.auto72 .pz-knob.chrome .cap::before { content: ""; position: absolute; inset: 18px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #8d9197 70%); }
+.auto72 .center { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.auto72 .win { position: relative; height: 104px; border-radius: 6px; background: linear-gradient(180deg, #161512, #050505), #0a0a0a; padding: 0 16px; color: #f0e6cf; box-shadow: inset 0 2px 8px #000, 0 1px 0 #fff; overflow: hidden; }
+.auto72 .win .pz-num { font: 700 15px Arial; color: #e8dcc0; }
+.auto72 .win .pz-st { font: 600 11px Arial; color: #b9ad94; top: 2px !important; }
+.auto72 .win .pz-st.on { color: #ff9a3d; }
+.auto72 .pz-needle { background: #ff7a1a; box-shadow: 0 0 10px #ff7a1a; }
+.auto72 .bandtag { position: absolute; right: 8px; bottom: 4px; font: 800 10px Arial; letter-spacing: .2em; color: #ff9a3d; }
+.auto72 .push { display: flex; gap: 8px; }
+.auto72 .pb { flex: 1; height: 58px; border-radius: 4px; background: linear-gradient(180deg, #fafbfc, #b3b7bc 45%, #6b7075); box-shadow: 0 6px 0 #34373a, 0 8px 8px rgba(0,0,0,.6);
+  color: #222; font: 800 15px Arial; transition: transform .08s; }
+.auto72 .pb.on, .auto72 .pb:active { transform: translateY(5px); box-shadow: 0 1px 0 #34373a; }
+.auto72 .pb.armed { box-shadow: 0 6px 0 #34373a, 0 0 0 3px #ff9a3d; }
+.auto72 .plaque { position: absolute; left: 120px; right: 120px; top: 366px; text-align: center; font: 13px Arial; color: #a7a19a; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.auto72 .plaque b { color: #e6dfd4; }
+.auto72 .lever { position: absolute; left: 50%; transform: translateX(-50%); top: 396px; display: flex; gap: 6px; padding: 8px; border-radius: 10px; background: #111; box-shadow: inset 0 2px 6px #000; }
+.auto72 .lv { width: 92px; height: 46px; border-radius: 6px; background: linear-gradient(#3b3936, #1d1c1a); color: #c9c2b6; font: 800 13px Arial; letter-spacing: .15em; }
+.auto72 .lv.on { color: #ff9a3d; box-shadow: inset 0 0 0 2px #ff9a3d; }
+
+/* 4 — ampli-tuner hi-fi 1978 : aluminium brossé, cadran bleu, vu-mètres, gros bouton à volant */
+.hifi .wood { position: absolute; top: 0; bottom: 0; width: 40px; background: repeating-linear-gradient(180deg, rgba(0,0,0,.2) 0 3px, transparent 3px 9px), #4b2a14; box-shadow: inset 0 0 12px rgba(0,0,0,.6); }
+.hifi .wood.l { left: 0; border-radius: 10px 0 0 10px; } .hifi .wood.r { right: 0; border-radius: 0 10px 10px 0; }
+.hifi .alu { position: absolute; left: 40px; right: 40px; top: 0; bottom: 0; padding: 18px 26px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px;
+  background: linear-gradient(180deg, rgba(255,255,255,.35), transparent 30%), repeating-linear-gradient(90deg, #c8cbce 0 1px, #b5b9bd 1px 2px, #d3d6d8 2px 3px); box-shadow: inset 0 2px 0 #fff, inset 0 -3px 0 #7a7e82, 0 30px 60px rgba(0,0,0,.6); color: #222; }
+.hifi .hf-top { display: flex; justify-content: space-between; align-items: center; }
+.hifi .hf-brand { font: 800 18px Arial; letter-spacing: .3em; }
+.hifi .hf-brand small { font: 700 9px Arial; letter-spacing: .25em; margin-left: 12px; color: #555; }
+.hifi .hf-st { font: 800 10px Arial; letter-spacing: .2em; color: #666; padding: 3px 8px; border-radius: 3px; background: #222; }
+.hifi .hf-st.on { color: #ff4d3a; text-shadow: 0 0 6px #ff4d3a; }
+.hifi .glassw { position: relative; height: 140px; border-radius: 4px; background: #050a0d; padding: 0 22px; color: #8fe6ff; box-shadow: inset 0 3px 12px #000, 0 1px 0 #fff; overflow: hidden; }
+.hifi .glassw .glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 120%, rgba(40,180,255,.35), transparent 65%); pointer-events: none; }
+.hifi .glassw .pz-num { font: 600 13px Arial; color: #b9f1ff; text-shadow: 0 0 6px #2bb6ff; }
+.hifi .glassw .pz-minor { color: #67d4ff; }
+.hifi .glassw .pz-st { font: 600 12px Arial; color: #57c4e8; }
+.hifi .glassw .pz-st.on { color: #fff; text-shadow: 0 0 8px #6cf; }
+.hifi .pz-needle { background: #ff3b2a; box-shadow: 0 0 10px #ff3b2a; width: 2px; }
+.hifi .bot { display: flex; align-items: center; gap: 22px; flex: 1; }
+.hifi .meters { display: flex; gap: 10px; }
+.hifi .meter { position: relative; width: 120px; height: 82px; border-radius: 4px; background: radial-gradient(ellipse at 50% 100%, #fff6d8, #e6c98a); box-shadow: inset 0 0 0 3px #222, inset 0 3px 8px rgba(0,0,0,.4); overflow: hidden; }
+.hifi .meter::before { content: ""; position: absolute; left: 14px; right: 14px; top: 16px; height: 40px; border-top: 2px solid #333; border-radius: 50% 50% 0 0; }
+.hifi .meter i { position: absolute; left: 50%; bottom: 8px; width: 2px; height: 62px; background: #111; transform-origin: 50% 100%; transform: rotate(var(--a)); transition: transform .6s; }
+.hifi .meter span { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font: 800 8px Arial; letter-spacing: .2em; color: #4a3a1a; }
+.hifi .toggles { display: grid; grid-template-columns: repeat(3, 58px); gap: 8px; }
+.hifi .tg { height: 36px; border-radius: 4px; background: linear-gradient(#fafafa, #a9adb1); box-shadow: 0 3px 0 #6b6f73, 0 4px 6px rgba(0,0,0,.35); font: 800 10px Arial; letter-spacing: .1em; color: #222; }
+.hifi .tg.on { background: linear-gradient(#9ea2a6, #e6e8ea); box-shadow: inset 0 2px 4px rgba(0,0,0,.4); color: #b3140a; }
+.hifi .lcd { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-radius: 4px; background: #111; color: #ffb547; box-shadow: inset 0 2px 6px #000; }
+.hifi .lcd b { font: 700 18px Arial; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 0 6px rgba(255,181,71,.6); }
+.hifi .lcd small { font-size: 12px; color: #d0913a; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hifi .pz-knob.fly { --sz: 150px; }
+.hifi .pz-knob.fly .cap { background: repeating-conic-gradient(#e7e9eb 0 2deg, #9ca0a5 2deg 4deg); box-shadow: 0 10px 18px rgba(0,0,0,.5), inset 0 0 0 16px #d9dbdd, inset 0 0 0 18px #777; --mark: transparent; }
+.hifi .pz-knob.fly .cap::before { content: ""; position: absolute; width: 26px; height: 26px; left: 50%; top: 24px; margin-left: -13px; border-radius: 50%; background: radial-gradient(circle at 40% 60%, #b8bcc0, #f4f5f6); box-shadow: inset 0 2px 4px rgba(0,0,0,.4); }
+
+/* 5 — radio-cassette 1985 : plastique noir, haut-parleurs, cassette qui tourne, VU-mètre à LED */
+.boombox .handle { position: absolute; left: 260px; right: 260px; top: 0; height: 70px; border: 16px solid #2a2a2e; border-bottom: 0; border-radius: 20px 20px 0 0; box-shadow: inset 0 3px 0 #555; }
+.boombox .body { position: absolute; left: 0; right: 0; top: 54px; bottom: 0; border-radius: 26px; display: flex; gap: 18px; padding: 24px; box-sizing: border-box;
+  background: linear-gradient(180deg, #3a3a40, #17171a 50%, #0d0d10); box-shadow: inset 0 2px 0 #6b6b73, inset 0 0 0 6px #222, 0 30px 60px rgba(0,0,0,.7); }
+.boombox .spk { width: 260px; border-radius: 18px; background: radial-gradient(circle, rgba(0,0,0,.8) 1.3px, transparent 1.8px) 0 0/6px 6px, linear-gradient(135deg, #c8cacd, #7e8287); position: relative; box-shadow: inset 0 0 0 4px #99a; }
+.boombox .spk i { position: absolute; left: 50%; top: 50%; width: 210px; height: 210px; margin: -105px 0 0 -105px; border-radius: 50%;
+  background: radial-gradient(circle, #555 0 22px, #111 23px 26px, #2a2a2e 27px 60px, #1a1a1d 61px 64px, #26262a 65px 96px, #0c0c0e 97px); opacity: .85; }
+.boombox .ctr { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.boombox .tuner { position: relative; height: 70px; border-radius: 6px; background: #0b0b0d; padding: 0 14px; color: #ddd; box-shadow: inset 0 2px 6px #000; overflow: hidden; }
+.boombox .tuner .pz-num { font: 700 11px Arial; }
+.boombox .pz-needle { background: #ff2d2d; box-shadow: 0 0 6px #f22; }
+.boombox .bd { position: absolute; right: 8px; bottom: 4px; font: 800 9px Arial; letter-spacing: .2em; color: #ff5a3c; }
+.boombox .vu { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: 6px; background: #050506; }
+.boombox .leds { display: flex; gap: 3px; height: 10px; }
+.boombox .leds i { flex: 1; border-radius: 2px; background: #1d2a1d; }
+.boombox .leds i:nth-child(n+10) { background: #2d2a12; } .boombox .leds i:nth-child(n+13) { background: #2d1212; }
+.boombox .leds.on i { animation: pzblink calc(.4s + var(--d)) steps(2) infinite; background: #39ff5a; }
+.boombox .leds.on i:nth-child(n+10) { background: #ffd23a; } .boombox .leds.on i:nth-child(n+13) { background: #ff3a3a; }
+.boombox .deck { flex: 1; border-radius: 8px; background: linear-gradient(#2b2b30, #111); padding: 14px; box-shadow: inset 0 0 0 2px #444; }
+.boombox .tape { position: relative; height: 100%; border-radius: 6px; background: linear-gradient(#e9e1cc, #c9bea3); display: flex; align-items: center; justify-content: space-around; padding: 0 30px 18px; box-sizing: border-box; }
+.boombox .tape::before { content: ""; position: absolute; left: 70px; right: 70px; top: 50%; height: 44px; margin-top: -32px; border-radius: 6px; background: #2b211a; }
+.boombox .reel { position: relative; width: 54px; height: 54px; margin-top: -14px; border-radius: 50%; background: repeating-conic-gradient(#fff 0 20deg, #ccc 20deg 60deg); box-shadow: 0 0 0 6px #4a3a2a; }
+.boombox .reel.spin { animation: pzspin 2.2s linear infinite; }
+.boombox .tape span { position: absolute; left: 20px; right: 20px; bottom: 6px; text-align: center; font: italic 700 14px "Comic Sans MS", "Marker Felt", cursive; color: #1a3a8a; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.boombox .pk { display: flex; gap: 4px; }
+.boombox .pk button { flex: 1; height: 52px; border-radius: 3px 3px 7px 7px; background: linear-gradient(#d9dbde, #8e9297); color: #111; font: 800 14px Arial; box-shadow: 0 6px 0 #444, 0 8px 8px rgba(0,0,0,.6); }
+.boombox .pk button.down, .boombox .pk button:active { transform: translateY(5px); box-shadow: 0 1px 0 #444; }
+
+/* 6 — autoradio K7 1993 : afficheur LCD vert à segments, touches caoutchouc */
+.auto93 .dash, .auto05 .dash { position: absolute; inset: 0; border-radius: 24px; background: repeating-linear-gradient(0deg, rgba(255,255,255,.02) 0 2px, transparent 2px 4px), #121212; box-shadow: inset 0 8px 30px #000; }
+.auto93 .unit { position: absolute; left: 60px; right: 60px; top: 50px; bottom: 50px; border-radius: 8px; display: flex; gap: 20px; align-items: center; padding: 0 24px;
+  background: linear-gradient(180deg, #34363a, #1d1e21 55%, #151618); box-shadow: 0 0 0 4px #0a0a0a, 0 10px 20px rgba(0,0,0,.8), inset 0 1px 0 #55585c; color: #ddd; }
+.auto93 .pz-knob.rub { --sz: 110px; }
+.auto93 .pz-knob.rub .cap { background: repeating-conic-gradient(#2a2b2e 0 4deg, #1b1c1e 4deg 8deg); box-shadow: 0 6px 10px rgba(0,0,0,.7), inset 0 0 0 22px #1f2023, inset 0 0 0 24px #44474b; --mark: #ff9a1f; }
+.auto93 .mid { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.auto93 .lcd { position: relative; height: 120px; border-radius: 6px; padding: 10px 16px; box-sizing: border-box; background: #0f1a0c; color: #2a4423; box-shadow: inset 0 3px 8px #000; display: flex; flex-direction: column; justify-content: space-between; }
+.auto93 .lcd.on, .auto93 .lcd { background: linear-gradient(180deg, #a9d36c, #8fc04f); color: #12200a; }
+.auto93 .l1 { display: flex; gap: 14px; font: 800 13px Arial; letter-spacing: .1em; }
+.auto93 .l1 .ico { margin-left: auto; }
+.auto93 .l2 .pz-seg.big { font-size: 46px; line-height: 1; letter-spacing: .04em; }
+.auto93 .l3 { display: flex; justify-content: space-between; align-items: baseline; font-size: 18px; }
+.auto93 .clk { font: 700 16px "DejaVu Sans Mono", monospace; }
+.auto93 .slot { height: 34px; border-radius: 4px; background: #0d0d0e; display: flex; align-items: center; gap: 12px; padding: 0 12px; box-shadow: inset 0 2px 4px #000; }
+.auto93 .slot i { flex: 1; height: 6px; border-radius: 3px; background: #000; box-shadow: inset 0 1px 2px #000, 0 1px 0 #333; }
+.auto93 .slot span { font: 700 9px Arial; letter-spacing: .2em; color: #888; }
+.auto93 .pre { display: flex; gap: 8px; }
+.auto93 .rb { flex: 1; height: 44px; border-radius: 10px; background: linear-gradient(#45484c, #26282b); color: #eee; font: 800 14px Arial; box-shadow: 0 3px 0 #000, inset 0 1px 0 #6a6d71; }
+.auto93 .rb.on { color: #ff9a1f; } .auto93 .rb.armed { box-shadow: 0 3px 0 #000, 0 0 0 2px #ff9a1f; }
+.auto93 .rb:active { transform: translateY(2px); box-shadow: 0 1px 0 #000; }
+.auto93 .rt { width: 140px; display: flex; flex-direction: column; gap: 8px; position: relative; }
+.auto93 .rb.w { flex: none; height: 46px; font-size: 12px; letter-spacing: .1em; }
+.auto93 .led { position: absolute; right: -10px; top: -14px; width: 8px; height: 8px; border-radius: 50%; background: #f22; box-shadow: 0 0 8px #f22; animation: pzblink 1.4s steps(2) infinite; }
+
+/* 7 — mini-chaîne 1999 : plastique argent, afficheur fluorescent bleu, analyseur de spectre, molette */
+.chaine .shell { position: absolute; inset: 0; border-radius: 40px 40px 26px 26px; padding: 22px 34px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px;
+  background: linear-gradient(180deg, #dfe3e8, #9aa2ad 40%, #c7ccd3 70%, #808893); box-shadow: inset 0 3px 0 #fff, inset 0 -4px 0 #5e6670, 0 30px 60px rgba(0,0,0,.6); color: #1a2230; }
+.chaine .topstrip { display: flex; align-items: baseline; gap: 14px; font: italic 800 22px Arial; letter-spacing: .08em; }
+.chaine .topstrip small { font: 700 10px Arial; letter-spacing: .3em; color: #44505e; font-style: normal; }
+.chaine .vfd { position: relative; height: 200px; border-radius: 16px; padding: 14px 22px; box-sizing: border-box; background: #05080c; color: #4ff3ff; box-shadow: inset 0 0 0 3px #1c2630, inset 0 4px 14px #000;
+  display: flex; flex-direction: column; gap: 6px; text-shadow: 0 0 8px rgba(79,243,255,.75); overflow: hidden; }
+.chaine .r1 { display: flex; justify-content: space-between; font: 700 12px "DejaVu Sans Mono", monospace; letter-spacing: .15em; color: #ff9d3a; text-shadow: 0 0 6px rgba(255,157,58,.7); }
+.chaine .r2 { font: 700 52px "DejaVu Sans Mono", monospace; letter-spacing: .05em; line-height: 1; }
+.chaine .r3 { font: 600 17px "DejaVu Sans Mono", monospace; width: 64%; }
+.chaine .spec { position: absolute; right: 22px; bottom: 16px; display: flex; gap: 3px; align-items: flex-end; height: 70px; width: 31%; }
+.chaine .spec i { flex: 1; height: var(--h); background: linear-gradient(0deg, #2fd6ff, #4ff3ff 60%, #b1fbff); opacity: .25; transform-origin: bottom; }
+.chaine .spec.on i { opacity: 1; animation: pzbar calc(.5s + var(--d)) ease-in-out infinite; }
+.chaine .ctrls { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex: 1; }
+.chaine .btns { display: grid; grid-template-columns: repeat(3, 64px); gap: 8px; }
+.chaine .cb { height: 38px; border-radius: 19px; background: linear-gradient(#f2f4f7, #a8afb8); box-shadow: 0 3px 0 #6e7682, 0 4px 6px rgba(0,0,0,.3); font: 800 11px Arial; letter-spacing: .08em; color: #1a2230; }
+.chaine .cb.on { background: linear-gradient(#2a7bff, #0f4fc4); color: #fff; box-shadow: 0 0 12px rgba(40,120,255,.8); }
+.chaine .cb.armed { box-shadow: 0 0 0 2px #2a7bff; }
+.chaine .pz-knob.jog { --sz: 150px; }
+.chaine .pz-knob.jog .cap { background: radial-gradient(circle at 40% 35%, #ffffff, #c3c9d1 45%, #7f8893); box-shadow: 0 0 0 6px #2a7bff, 0 0 26px rgba(40,120,255,.7), 0 10px 18px rgba(0,0,0,.45); --mark: #1a2230; }
+.chaine .tray { height: 26px; border-radius: 13px; background: linear-gradient(#7b838d, #b6bcc4); box-shadow: inset 0 2px 4px rgba(0,0,0,.4); display: flex; align-items: center; padding: 0 30%; }
+.chaine .tray i { flex: 1; height: 4px; border-radius: 2px; background: #3c434c; }
+
+/* 8 — autoradio CD 2005 : façade noir laqué, afficheur matriciel ambre, couronne bleue */
+.auto05 .unit { position: absolute; left: 50px; right: 50px; top: 40px; bottom: 40px; border-radius: 12px; padding: 14px 22px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px;
+  background: linear-gradient(160deg, #3a3d42, #0b0c0e 35%, #050506 70%, #1c1e21); box-shadow: 0 0 0 3px #000, 0 12px 24px rgba(0,0,0,.8), inset 0 1px 0 #6a6e74; color: #ddd; }
+.auto05 .cd { display: flex; align-items: center; gap: 14px; height: 24px; }
+.auto05 .cd i { flex: 1; height: 5px; border-radius: 3px; background: #000; box-shadow: 0 1px 0 #333; }
+.auto05 .cd span { font: 700 9px Arial; letter-spacing: .2em; color: #7d8189; }
+.auto05 .row { display: flex; align-items: center; gap: 20px; flex: 1; }
+.auto05 .pz-knob.blue { --sz: 120px; }
+.auto05 .pz-knob.blue .cap { background: radial-gradient(circle at 40% 30%, #4a4e55, #111317 70%); box-shadow: 0 0 0 4px #1b6cff, 0 0 22px rgba(27,108,255,.9), 0 8px 12px rgba(0,0,0,.7); --mark: #9cc2ff; }
+.auto05 .dm { position: relative; flex: 1; min-width: 0; height: 120px; border-radius: 6px; padding: 12px 16px; box-sizing: border-box; background: #120800; color: #ff8a1d;
+  text-shadow: 0 0 6px rgba(255,138,29,.8); box-shadow: inset 0 3px 8px #000; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+.auto05 .dm::after { content: ""; position: absolute; inset: 0; background: radial-gradient(circle, transparent 1.1px, rgba(18,8,0,.72) 1.5px) 0 0/3.4px 3.4px; pointer-events: none; }
+.auto05 .d1 { display: flex; justify-content: space-between; align-items: center; }
+.auto05 .ic { font: 800 13px Arial; color: #3aa0ff; text-shadow: 0 0 6px rgba(58,160,255,.8); min-width: 40px; }
+.auto05 .d1 .dot { font: 800 40px "DejaVu Sans Mono", monospace; letter-spacing: .06em; }
+.auto05 .d2 { font: 800 22px "DejaVu Sans Mono", monospace; letter-spacing: .06em; }
+.auto05 .side { display: flex; flex-direction: column; gap: 10px; }
+.auto05 .sq { min-width: 54px; height: 44px; border-radius: 6px; background: linear-gradient(#2a2c30, #121316); box-shadow: inset 0 1px 0 #555, 0 2px 0 #000; color: #c9d4e6; font: 800 13px Arial; padding: 0 8px; }
+.auto05 .sq.on { color: #3aa0ff; box-shadow: inset 0 0 0 1px #3aa0ff; } .auto05 .sq.armed { box-shadow: 0 0 0 2px #3aa0ff; }
+.auto05 .bot { display: flex; gap: 8px; justify-content: space-between; }
+.auto05 .bot .sq { flex: 1; }
+
+/* 9 — radio DAB+ 2014 : bois clair et tissu, petit écran couleur, touches douces */
+.dab .box { position: absolute; left: 0; right: 0; bottom: 0; top: 46px; border-radius: 36px; padding: 18px; box-sizing: border-box;
+  background: repeating-linear-gradient(90deg, rgba(120,80,30,.12) 0 3px, transparent 3px 14px, rgba(255,255,255,.08) 14px 16px, transparent 16px 26px), #d6b88c; box-shadow: inset 0 3px 0 rgba(255,255,255,.5), inset 0 -6px 0 rgba(90,60,20,.3), 0 30px 60px rgba(60,40,10,.45); }
+.dab .front { position: relative; height: 100%; border-radius: 22px; display: flex; gap: 22px; padding: 22px; box-sizing: border-box; background: #ebe8e2; box-shadow: inset 0 2px 6px rgba(0,0,0,.2); }
+.dab .fab { flex: 1; border-radius: 16px; background: repeating-linear-gradient(0deg, rgba(255,255,255,.07) 0 1px, transparent 1px 3px), repeating-linear-gradient(90deg, rgba(0,0,0,.1) 0 1px, transparent 1px 3px), #6d6f72; box-shadow: inset 0 2px 10px rgba(0,0,0,.35); }
+.dab .panel { width: 400px; display: flex; flex-direction: column; gap: 12px; }
+.dab .tft { height: 250px; border-radius: 10px; background: #0c0f14; box-shadow: 0 0 0 6px #222, inset 0 0 0 1px #333; color: #fff; display: flex; flex-direction: column; overflow: hidden; }
+.dab .tft .hd { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: linear-gradient(#1f5fbf, #174a96); font: 700 13px Arial; }
+.dab .tft .bd { display: flex; gap: 14px; padding: 14px 12px 6px; align-items: center; }
+.dab .pz-logo.lg { width: 92px; height: 92px; border-radius: 10px; flex: none; }
+.dab .tft .tx { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.dab .tft .tx b { font: 700 22px Arial; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dab .tft .tx span { font-size: 14px; color: #bcd; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dab .tft .dls { margin: auto 12px 0; padding: 6px 0; border-top: 1px solid #2a3240; font-size: 14px; color: #ffd36b; }
+.dab .tft .ft { padding: 6px 12px 8px; font-size: 12px; color: #8fa0b5; }
+.dab .btns { display: flex; gap: 8px; }
+.dab .sb { flex: 1; height: 48px; border-radius: 10px; background: linear-gradient(#fafafa, #dcd9d3); box-shadow: 0 3px 0 #b5b0a6, 0 4px 8px rgba(0,0,0,.15); color: #3a342a; font: 700 18px Arial; }
+.dab .sb.t { font-size: 13px; height: 40px; }
+.dab .sb.on { background: linear-gradient(#2d6fd6, #1a54ad); color: #fff; box-shadow: 0 3px 0 #103a7a; } .dab .sb.armed { box-shadow: 0 0 0 2px #2d6fd6; }
+.dab .pz-knob.steel { --sz: 92px; position: absolute; left: 140px; top: -46px; z-index: 0; }
+.dab .pz-knob.steel .cap { background: repeating-conic-gradient(#e6e8ea 0 3deg, #b8bcc0 3deg 6deg); box-shadow: 0 8px 14px rgba(0,0,0,.35), inset 0 0 0 26px #d8dbde; --mark: #2d6fd6; }
+
+/* 10 — écran tactile 2026 : verre, pochette floutée, carrousel de logos */
+.ecran .bezel { position: absolute; inset: 0; border-radius: 34px; padding: 12px; box-sizing: border-box; background: linear-gradient(145deg, #3a3f48, #0e1014 40%, #1e2228); box-shadow: 0 30px 70px rgba(0,0,0,.75), inset 0 1px 0 rgba(255,255,255,.2); }
+.ecran .scr { position: relative; height: 100%; border-radius: 24px; overflow: hidden; background: #0b0d12; color: #fff; display: flex; flex-direction: column; padding: 18px 26px; box-sizing: border-box; gap: 12px; font-family: Inter, system-ui, sans-serif; }
+.ecran .bg { position: absolute; inset: -40px; background: #222 center/cover; filter: blur(40px) saturate(1.4) brightness(.55); transform: scale(1.1); }
+.ecran .scr > *:not(.bg) { position: relative; }
+.ecran .hdr { display: flex; align-items: center; gap: 12px; font-size: 15px; }
+.ecran .ec-chip { padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.14); backdrop-filter: blur(10px); font-weight: 600; }
+.ecran .clk { margin-left: auto; font-weight: 600; font-size: 18px; }
+.ecran .main { display: flex; gap: 24px; align-items: center; }
+.ecran .pz-logo.big { width: 150px; height: 150px; border-radius: 24px; flex: none; box-shadow: 0 16px 40px rgba(0,0,0,.5); background-size: cover; }
+.ecran .tx { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.ecran .tx small { font-size: 12px; letter-spacing: .2em; color: #ff6b5b; font-weight: 700; }
+.ecran .tx b { font-size: 34px; line-height: 1.1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ecran .tx span { font-size: 18px; color: rgba(255,255,255,.85); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ecran .tx em { font-style: normal; font-size: 14px; color: rgba(255,255,255,.6); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ecran .ec-prog { height: 5px; border-radius: 3px; background: rgba(255,255,255,.2); margin-top: 8px; overflow: hidden; }
+.ecran .ec-prog i { display: block; height: 100%; background: #fff; border-radius: 3px; }
+.ecran .pzc { display: flex; gap: 10px; align-items: center; flex: none; }
+.ecran .gb { flex: none; width: 58px; height: 58px; border-radius: 50%; background: rgba(255,255,255,.14); backdrop-filter: blur(10px); font-size: 28px; }
+.ecran .gb.play { width: 74px; height: 74px; background: #fff; color: #111; font-size: 24px; }
+.ecran .car { display: flex; justify-content: center; gap: 14px; height: 108px; align-items: flex-end; }
+.ecran .cl { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 96px; opacity: calc(1 - (max(var(--k), -1 * var(--k)) * .22)); transform: scale(calc(1 - max(var(--k), -1 * var(--k)) * .09)); transition: transform .3s; }
+.ecran .cl .lg { width: 72px; height: 72px; border-radius: 16px; background: #fff center/cover no-repeat; display: grid; place-items: center; color: #333; font-weight: 700; box-shadow: 0 6px 16px rgba(0,0,0,.4); }
+.ecran .cl.on .lg { box-shadow: 0 0 0 3px #fff, 0 8px 20px rgba(0,0,0,.5); }
+.ecran .cl small { font-size: 12px; max-width: 96px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: rgba(255,255,255,.85); }
+.ecran .tune { height: 42px; padding: 0 8px; color: rgba(255,255,255,.6); font-size: 11px; }
+.ecran .tune .pz-needle { background: #fff; width: 3px; border-radius: 2px; box-shadow: 0 0 10px #fff; }
+.ecran .tune .pz-nums { top: auto; bottom: 0; }
+.ecran .tune .pz-minor { top: 10%; height: 40%; }
+.ecran .dock { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.ecran .db { height: 38px; padding: 0 14px; border-radius: 999px; background: rgba(255,255,255,.12); backdrop-filter: blur(10px); font-size: 14px; font-weight: 600; }
+.ecran .db.n { width: 38px; padding: 0; }
+.ecran .db.on { background: #fff; color: #111; } .ecran .db.armed { box-shadow: 0 0 0 2px #fff; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pz *, .pz *::before, .pz *::after { animation: none !important; transition: none !important; }
+}
+.pz-rot { display: none; margin: 0; text-align: center; font-size: 12.5px; opacity: .6; }
+@media (max-width: 600px) and (orientation: portrait) { .pz-rot { display: block; } }
+@media (max-height: 500px) { .pz-now, .pz-head .pz-title span { display: none; } .pz { gap: 6px; } }
+@media (max-width: 700px) {
+  .pz-bar { gap: 10px; }
+  .pz-opts { display: none; }
+  .pz-title span { display: none; }
+}

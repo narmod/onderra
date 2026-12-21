@@ -999,7 +999,7 @@ let routeKey = null;
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [name, arg] = h.split("/");
-  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library", station: "guide", admin: "", search: "search" }[name] ?? "listen";
+  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library", station: "guide", admin: "", search: "search", poste: "listen" }[name] ?? "listen";
   $$("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
   $("#btn-search").classList.toggle("on", tab === "search");
   clearInterval(viewTimer);
@@ -1012,7 +1012,7 @@ function route() {
   v.dataset.view = name || "listen";
   if (!same) { v.innerHTML = '<div class="spinner"></div>'; window.scrollTo(0, 0); }
   else v.style.minHeight = v.offsetHeight + "px"; // même page (filtre changé) : pas de saut
-  const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin, search: views.search }[name] || views.listen;
+  const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin, search: views.search, poste: views.poste }[name] || views.listen;
   return fn(v, arg ? decodeURIComponent(arg) : undefined)
     .catch((e) => { v.innerHTML = e.offline ? offlinePage() : `<div class="empty"><b>Oups</b>${esc(e.message)}</div>`; })
     .finally(() => { v.style.minHeight = ""; if (!same && target) requestAnimationFrame(() => window.scrollTo(0, target)); });
@@ -1116,7 +1116,8 @@ views.listen = async (v) => {
   upcoming.sort((a, b) => a.start - b.start);
   const grid = () => HOME.mode === "cards" ? `<div class="nowgrid">${stations.map(nowCard).join("")}</div>` : `<div class="grid">${stations.map(stationCard).join("")}</div>`;
   const side = resume.length || upcoming.length;
-  v.innerHTML = `<div class="phead"><h1>${hello}</h1><p class="muted">${date}</p></div>
+  v.innerHTML = `<div class="phead phead-row"><div><h1>${hello}</h1><p class="muted">${date}</p></div>
+    <a class="poste-btn" href="#/poste" aria-label="Mode Poste radio : zapper sur la FM et le DAB+"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2.5"/><path d="M7 8l9-5"/><circle cx="15.5" cy="14" r="3"/><path d="M6.5 12.5h4M6.5 15.5h4"/></svg><span>Poste</span></a></div>
     <div class="homewrap ${side ? "two" : ""}"><div class="hmain">
     <div class="hero">${on && on.image ? `<div class="logo img show" style="background-image:url('${esc(on.image)}')"><span class="mini-logo" style="background-image:url('${esc(heroSt.art || "")}')"></span></div>` : logo(heroSt)}<div style="min-width:0">
       <div class="k">${P.isLive() && P.cur.id === heroSt.id ? "En écoute" : "Reprendre"}</div>

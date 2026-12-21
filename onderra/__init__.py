@@ -1,3 +1,3 @@
 """Onderra : la radio sans pub, avec retour en arrière, enregistrements et podcasts."""
 APP_NAME = "Onderra"
-__version__ = "0.28.1"
+__version__ = "0.29.0"

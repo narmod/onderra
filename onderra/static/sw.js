@@ -1,6 +1,6 @@
 /* Onderra : coquille de l'app hors ligne. L'audio et l'API passent toujours par le réseau. */
 const CACHE = "onderra-__VERSION__";
-const SHELL = ["./", "index.html", "app.css", "app.js", "vendor/hls.light.min.js", "manifest.webmanifest",
+const SHELL = ["./", "index.html", "app.css", "app.js", "poste.css", "poste.js", "vendor/hls.light.min.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "favicon.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {
