@@ -1724,7 +1724,8 @@ views.library = async (v) => {
     }).join("")}</div>` : `<div class="empty"><b>Rien d'enregistré pour l'instant</b>Dans les grilles, touchez une émission pour l'enregistrer, ou dans le lecteur, gardez les 30 dernières minutes.</div>`;
   } else if (libTab === "upcoming") {
     body = upcoming.length ? `<div class="list">${upcoming.map((r) => `<div class="item"><div class="thumb">${r.status === "recording" ? '<span style="color:var(--live)">●</span>' : ICON.rec}</div>
-      <div class="txt"><b>${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)}–${hm(r.end)}${r.status === "recording" ? " · en cours" : r.status === "exporting" ? " · finalisation" : ""}${r.via ? " · " + viaBadges(r.via) : ""}</small></div>
+      <div class="txt"><b>${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)}–${hm(r.end)}${r.status === "recording" ? " · en cours" : r.status === "exporting" ? " · finalisation" : ""}${r.via ? " · " + viaBadges(r.via) : ""}</small>
+        ${r.warning || (r.status === "recording" && r.error) ? `<small style="color:var(--accent2)">⚠ ${esc(r.warning ? "source en panne : " + r.warning : r.error)}</small>` : ""}</div>
       <div class="acts"><button data-recdel="${r.id}" aria-label="Annuler">${ICON.trash}</button></div></div>`).join("")}</div>` : `<div class="empty">Aucun enregistrement programmé.</div>`;
   } else {
     body = `${shows.length ? `<div class="list">${shows.map((s) => `<div class="item"><div class="txt"><b>${esc(s.title)}</b>

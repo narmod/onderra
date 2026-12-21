@@ -34,6 +34,22 @@ def dab_base() -> str:
     return sdr.ENGINE.base if u == "integre" else u
 
 
+def explain_error(url: str, err: str) -> str:
+    """Erreur de ffmpeg traduite quand on sait pourquoi (adresse bloquée par le DNS du réseau…)."""
+    import socket
+    from urllib.parse import urlparse
+    if not url.startswith(("http://", "https://")) or not re.search(r"refused|resolve|Name or service|Network is unreachable|timed out", err or "", re.I):
+        return err
+    host = urlparse(url).hostname or ""
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(host, None)}
+    except OSError:
+        return f"adresse introuvable ({host}) : DNS du réseau ou site en panne"
+    if addrs and addrs <= {"0.0.0.0", "::", "127.0.0.1", "::1"}:
+        return f"adresse bloquée par le DNS du réseau ({host} → {', '.join(sorted(addrs))}) : bloqueur de pub (AdGuard) à régler"
+    return err
+
+
 @dataclass
 class Tuner:
     station_id: str
@@ -416,7 +432,10 @@ class TunerManager:
                         continue  # la clé vient d'être lâchée : on attend son repos (1,5 s) avant de la reprendre
                     if t.proc is not None:  # il vient de s'arrêter
                         self.collect(t)
-                        t.last_error = t.tail_error() or "flux interrompu"
+                        err = explain_error(t.url, t.tail_error() or "flux interrompu")
+                        if err != t.last_error:
+                            log.warning("tuner %s : %s s'est arrêté : %s", sid, t.url[:80], err)
+                        t.last_error = err
                         t.fails += 1
                         t.proc = None
                     t.next_try = now + min(60, 2 ** min(t.fails, 6))

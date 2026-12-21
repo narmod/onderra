@@ -125,6 +125,29 @@ class App:
         return artwork.save_image(self.data / "images", "slide-" + artwork.safe_id(sid), r.content, keep=5) \
             or f"api/stations/{sid}/slide?h={h}"
 
+    def check_sources(self, now: float) -> dict:
+        """Teste le flux internet des radios qui ont un enregistrement dans les 26 h : une source bloquée
+        (DNS, flux mort) est signalée dans « Programmées » bien avant l'heure."""
+        from .multisource import sources_of
+        health = {}
+        sids = {r["station_id"] for r in self.db.q("SELECT DISTINCT station_id FROM recordings WHERE status='scheduled' "
+                                                    "AND start < ?", (now + 26 * 3600,))}
+        for sid in sids:
+            st = self.db.one("SELECT * FROM stations WHERE id=?", (sid,))
+            if not st:
+                continue
+            srcs = sources_of(st)
+            webs = [x["url"] for x in srcs if x["kind"] == "web"]
+            errs = [e for e in (sources.probe(u) for u in webs) if e]
+            if webs and len(errs) == len(webs) and len(srcs) == len(webs):
+                health[sid] = {"at": now, "error": errs[0]}
+            elif webs and len(errs) == len(webs):
+                health[sid] = {"at": now, "error": None, "note": "internet en panne, l'antenne prendra le relais : " + errs[0]}
+            else:
+                health[sid] = {"at": now, "error": None}
+        self.db.set("source_health", health)
+        return health
+
     def not_tracks(self, sid: str, now: float) -> list[str]:
         """Textes qui ne sont pas des morceaux : nom de la radio, émission en cours (pas de pochette pour eux)."""
         st = self.db.one("SELECT name FROM stations WHERE id=?", (sid,))
@@ -140,7 +163,7 @@ class App:
         self.tuners.shutdown()
 
     def _background(self) -> None:
-        last_guide = last_pod = last_logo = 0.0
+        last_guide = last_pod = last_logo = last_health = 0.0
         last_icy: dict[str, float] = {}
         last_try: dict[str, float] = {}
         last_rf: dict[str, float] = {}
@@ -166,6 +189,9 @@ class App:
                     artwork.fill_host_photos(self.db)
                     artwork.clean_shared_images(self.db)
                     artwork.cache_logos(self.db, self.data / "images")
+                if now - last_health > 1800:  # avant les enregistrements : la source répond-elle ?
+                    last_health = now
+                    self.check_sources(now)
                 if now - last_pod > 2 * 3600:
                     last_pod = now
                     for p in self.db.q("SELECT id FROM podcasts"):
@@ -1308,8 +1334,11 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         rows = db.q("SELECT r.*, s.name station_name, s.favicon, COALESCE(NULLIF(s.logo_custom,''), NULLIF(s.logo_file,''), NULLIF(s.logo,'')) logo FROM recordings r "
                     "LEFT JOIN stations s ON s.id=r.station_id ORDER BY r.start DESC LIMIT 500")
         prog = {p["item"]: p for p in db.q("SELECT * FROM progress WHERE item LIKE 'rec:%'")}
+        health = db.get("source_health", {}) or {}
         for r in rows:
             r["progress"] = prog.get(f"rec:{r['id']}")
+            h = health.get(r["station_id"])
+            r["warning"] = h["error"] if r["status"] == "scheduled" and h and h.get("error") else None
         return rows
 
     @app.post("/api/recordings")

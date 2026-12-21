@@ -882,3 +882,31 @@ def test_recording_tries_next_source(client):
     core.recorder.tick(now)
     assert any(k.startswith("rec") for k in tm.wants.get("rtl", {}))
     tm.shutdown()
+
+
+def test_blocked_source_is_explained(client, monkeypatch):
+    import socket
+    from onderra import sources, tuner as tmod
+    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p, *a, **k: [(0, 0, 0, "", ("0.0.0.0", 0))])
+    msg = tmod.explain_error("https://audio.bfmtv.com/rmc.mp3", "Connection to tcp://audio.bfmtv.com:443 failed: Connection refused")
+    assert "bloquée par le DNS" in msg and "audio.bfmtv.com" in msg
+    assert tmod.explain_error("fm://99.8", "x") == "x"
+    core = client.core
+    client.post("/api/stations", json={"id": "rmc", "name": "RMC", "url": "https://audio.bfmtv.com/rmc.mp3"})
+    now = time.time()
+    core.db.x("INSERT INTO recordings(station_id,title,start,end,status,created) VALUES('rmc','GG',?,?,'scheduled',?)", (now + 3600, now + 7200, now))
+    monkeypatch.setattr(sources, "probe", lambda u, timeout=8: "adresse bloquée par le DNS du réseau (audio.bfmtv.com → 0.0.0.0)")
+    core.check_sources(now)
+    rec = [r for r in client.get("/api/recordings").json() if r["station_id"] == "rmc"][0]
+    assert "bloquée" in rec["warning"]
+    # pendant l'enregistrement : la raison est gardée et reprise dans l'échec
+    rid = rec["id"]
+    core.db.x("UPDATE recordings SET start=?, end=?, status='recording' WHERE id=?", (now - 120, now - 60, rid))
+    tm = core.tuners
+    tm.tuners["rmc"] = type("T", (), {"url": "https://audio.bfmtv.com/rmc.mp3", "fails": 4, "last_error": msg,
+                                      "running": lambda self: False})()
+    core.recorder.note_via(core.db.one("SELECT * FROM recordings WHERE id=?", (rid,)))
+    tm.tuners.clear()
+    out = core.recorder.export(rid)
+    assert out["status"] == "failed" and "bloquée par le DNS" in out["error"]
+    tm.shutdown()

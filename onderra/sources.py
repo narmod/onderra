@@ -73,6 +73,28 @@ def directory_search(q: str = "", country: str = "", tag: str = "", limit: int =
     return out
 
 
+def probe(url: str, timeout: float = 8) -> str | None:
+    """None si le flux envoie du son, sinon la raison (adresse bloquée par le DNS, refus, erreur HTTP…)."""
+    from .tuner import explain_error
+    try:
+        with httpx.stream("GET", url, headers={"User-Agent": "Onderra", "Icy-MetaData": "0"}, timeout=timeout,
+                          follow_redirects=True) as r:
+            if r.status_code >= 400:
+                return f"le flux répond {r.status_code}"
+            got = 0
+            for chunk in r.iter_bytes():
+                got += len(chunk)
+                if got > 4000:
+                    return None
+            return "le flux ne renvoie rien"
+    except httpx.ConnectError as e:
+        return explain_error(url, f"connexion impossible : Connection refused ({e})")
+    except httpx.TimeoutException:
+        return "le flux ne répond pas (délai dépassé)"
+    except Exception as e:
+        return str(e)[:150] or e.__class__.__name__
+
+
 def directory_click(uuid: str) -> None:
     """Signale l'écoute à radio-browser (aide au classement communautaire)."""
     try:

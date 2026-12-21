@@ -100,6 +100,11 @@ class Recorder:
     def note_via(self, r: dict) -> None:
         """Retient par où l'enregistrement a été reçu (internet, DAB+, FM, sport en direct)."""
         t = self.tuners.tuners.get(r["station_id"])
+        issue = (t.last_error if t else "") or self.tuners.busy.get(r["station_id"], "")
+        if issue and (not t or not t.running() or t.fails):
+            msg = "source en panne : " + issue[:200]
+            if r.get("error") != msg:
+                self.db.x("UPDATE recordings SET error=? WHERE id=?", (msg, r["id"]))
         if not t or not t.running():
             return
         u = t.url.lower()
@@ -151,8 +156,9 @@ class Recorder:
             self.sync_parts(r)
             segs = [sg for sg in self.parts(rec_id) if sg["start"] + sg["duration"] > r["start"] and sg["start"] < r["end"]]
             if not segs:
+                why = (r.get("error") or "").removeprefix("source en panne : ")
                 self.db.x("UPDATE recordings SET status='failed', error=? WHERE id=?",
-                          ("aucun son gardé pour ce créneau (flux coupé ou Onderra redémarré)", rec_id))
+                          (f"aucun son reçu : {why}" if why else "aucun son gardé pour ce créneau (flux coupé ou Onderra redémarré)", rec_id))
                 return self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
             lst = self.dir / f"rec{rec_id}.txt"
             lst.write_text("".join(f"file '{sg['path'].as_posix()}'\n" for sg in segs))
@@ -175,9 +181,14 @@ class Recorder:
             else:
                 shutil.rmtree(self.parts_dir(rec_id), ignore_errors=True)
                 gaps = coverage_gap(segs, r["start"], r["end"])
+                why = (r.get("error") or "").removeprefix("source en panne : ")
+                if gaps > 60 and why:
+                    why = f" ; {why[:150]}"
+                else:
+                    why = ""
                 self.db.x("UPDATE recordings SET status='done', file=?, size=?, error=? WHERE id=?",
                           (name, out.stat().st_size,
-                           f"{int(gaps // 60)} min manquantes (flux coupé)" if gaps > 60 else None, rec_id))
+                           f"{int(gaps // 60)} min manquantes (flux coupé{why})" if gaps > 60 else None, rec_id))
             return self.db.one("SELECT * FROM recordings WHERE id=?", (rec_id,))
 
     def delete(self, rec_id: int) -> None:
