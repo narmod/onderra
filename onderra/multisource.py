@@ -137,3 +137,73 @@ def merge(db, keep: str, other: str) -> None:
     db.x("DELETE FROM kv WHERE k IN (?, ?)", (f"guide_status:{other}", f"scraper:{other}"))
     db.x("DELETE FROM segments WHERE station_id=?", (other,))
     db.x("DELETE FROM stations WHERE id=?", (other,))
+
+
+def _weight(db, st: dict) -> tuple:
+    has_web = any(x["kind"] == "web" for x in sources_of(st))
+    rec = bool(db.one("SELECT 1 FROM recordings WHERE station_id=?", (st["id"],)))
+    shows = bool(db.one("SELECT 1 FROM shows WHERE station_id=?", (st["id"],)))
+    return (st.get("favorite") or 0, has_web, rec, shows, -(st.get("created") or 0))
+
+
+def key_only(st: dict) -> bool:
+    """Fiche créée depuis la clé (FM/DAB+) qui n'a que des sources antenne."""
+    return st["id"].startswith(("fm-", "dab-")) and all(x["kind"] != "web" for x in sources_of(st))
+
+
+def sync(db, found: list[dict], scanned: set[str]) -> dict:
+    """Garde les flux de chaque radio à jour, automatiquement :
+
+    1. une fiche de la clé (FM/DAB+) qui porte le même nom qu'une autre radio y est rattachée (une fiche par radio) ;
+    2. une radio trouvée par la dernière recherche reçoit sa source DAB+/FM si une fiche du même nom existe ;
+    3. une source DAB+/FM venue de la clé qui n'est plus captée (absente de la dernière recherche de cette bande)
+       est retirée ; les sources ajoutées à la main restent.
+    « found » = résultats des recherches (url, name, kind) ; « scanned » = bandes qui ont des résultats.
+    """
+    rep = {"merged": [], "added": [], "removed": []}
+    # 1) rassembler les fiches de la clé dans la fiche du même nom
+    stations = db.q("SELECT * FROM stations")
+    groups: list[list[dict]] = []
+    for st in stations:
+        for g in groups:
+            if same_radio(g[0]["name"], st["name"]):
+                g.append(st)
+                break
+        else:
+            groups.append([st])
+    for g in groups:
+        if len(g) < 2:
+            continue
+        g.sort(key=lambda x: (not key_only(x), _weight(db, x)), reverse=True)  # la fiche internet garde le nom et la grille
+        keep = g[0]
+        for other in g[1:]:
+            if not key_only(other):
+                continue  # deux fiches internet : laissé à Admin › Doublons
+            fav = max(keep.get("favorite") or 0, other.get("favorite") or 0)
+            merge(db, keep["id"], other["id"])
+            db.x("UPDATE stations SET favorite=? WHERE id=?", (fav, keep["id"]))
+            rep["merged"].append(f"{other['name']} → {keep['name']}")
+    # 2) ajouter les sources antenne captées aux fiches du même nom
+    owned = all_urls(db)
+    for f in found:
+        if f["url"] in owned or not f.get("name"):
+            continue
+        twin = find_twin(db, f["name"])
+        if twin:
+            add_source(db, twin["id"], {"url": f["url"], "origin": "clé"})
+            owned[f["url"]] = twin["id"]
+            rep["added"].append(f"{f['name']} ({kind_of(f['url'])}) → {twin['name']}")
+    # 3) retirer les sources antenne qui ne sont plus captées
+    valid = {f["url"] for f in found}
+    for st in db.q("SELECT * FROM stations"):
+        srcs = sources_of(st)
+        keep_list = [x for x in srcs if not (x["kind"] in scanned and x["url"] not in valid
+                                              and (x.get("origin") or "clé") == "clé")]
+        if len(keep_list) == len(srcs) or not keep_list:
+            continue  # rien à retirer, ou ce serait la seule source de la fiche (radio de la clé : gardée)
+        url = st["url"] if any(x["url"] == st["url"] for x in keep_list) else keep_list[0]["url"]
+        db.x("UPDATE stations SET url=?, sources=? WHERE id=?", (url, dump(keep_list), st["id"]))
+        for x in srcs:
+            if x not in keep_list:
+                rep["removed"].append(f"{st['name']} : {label_of(x)}")
+    return rep

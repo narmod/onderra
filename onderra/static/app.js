@@ -384,6 +384,8 @@ const P = {
     const pb = live ? srcBadge(this.buf) : "";
     if ($(".p-badge").innerHTML !== pb) $(".p-badge").innerHTML = pb;
     $$("[data-act=showstart],[data-act=clip],[data-act=rec],[data-act=live],[data-act=stpage]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
+    const nsrc = live && c.station && c.station.sources ? c.station.sources.length : 0;
+    $("[data-act=source]").classList.toggle("hidden", nsrc < 2);
     $("[data-act=speed]").classList.toggle("hidden", live);
     $("[data-act=speed]").textContent = this.speed + "×";
     $("[data-act=showstart]").classList.toggle("hidden", !live || !show || !this.buf?.first || show.start < this.buf.first - 5);
@@ -580,6 +582,29 @@ function updateStage() {
   }
 }
 
+// changer de flux pendant l'écoute (internet, DAB+, FM, autre flux internet)
+async function sourcePicker(id) {
+  let r; try { r = await api(`stations/${encodeURIComponent(id)}/sources`); } catch (e) { return toast(e.message); }
+  const kk = (k) => ({ dab: "DAB+", fm: "FM", web: "Internet" })[k];
+  const live = r.status && r.status.running ? r.status.source : null;
+  sheet(`<h3>Changer de flux</h3>
+    <div class="src-list"><div class="src ${r.auto ? "on" : ""}" data-pick="auto"><span class="k">Auto</span><span class="l">Automatique${r.auto ? " · choisi" : ""}<small>selon la priorité des flux (Administration)</small></span></div>
+    ${r.sources.map((s) => `<div class="src ${!r.auto && s.active ? "on" : ""}" data-pick="${esc(s.url)}"><span class="k">${kk(s.kind)}</span>
+      <span class="l">${esc(s.label)}${live === s.url ? " · en écoute" : ""}<small>${esc(s.url)}${s.origin ? " · " + esc(s.origin) : ""}</small></span></div>`).join("")}</div>
+    <div class="hint">L'antenne (DAB+/FM) a moins de retard que les flux internet. La clé ne capte qu'un bouquet ou une fréquence à la fois : un enregistrement en cours garde la priorité.</div>`, null, (card) => {
+    card.onclick = async (e) => {
+      const b = e.target.closest("[data-pick]"); if (!b) return;
+      const body = b.dataset.pick === "auto" ? { auto: true } : { url: b.dataset.pick };
+      try {
+        const ns = await api(`stations/${encodeURIComponent(id)}/source`, { method: "PUT", body });
+        const i = S.stations.findIndex((x) => x.id === id); if (i >= 0) S.stations[i] = ns;
+        closeSheet(); toast(body.auto ? "Flux automatique" : `Écoute par ${srcKind(body.url)}…`);
+        P.playStation(ns, { open: true, fresh: true });
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
 // ------------------------------------------------------------------ lecteur : ouverture, actions
 function openPlayer() { renderStage(); $("#player").classList.add("open"); $("#player").setAttribute("aria-hidden", "false"); }
 function closePlayer() { $("#player").classList.remove("open"); $("#player").setAttribute("aria-hidden", "true"); }
@@ -589,6 +614,7 @@ async function playerAction(act) {
   if (act === "close") return closePlayer();
   if (act === "skins") return openSettings(true);
   if (act === "cast") return openCast();
+  if (act === "source") { if (c && P.isLive()) sourcePicker(c.id); return; }
   if (act === "stpage") { if (c && P.isLive()) { closePlayer(); location.hash = "#/station/" + encodeURIComponent(c.id); } return; }
   if (act === "play") return P.toggle();
   if (act === "back") return P.jump(-30);

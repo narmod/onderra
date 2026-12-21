@@ -163,7 +163,7 @@ class App:
         self.tuners.shutdown()
 
     def _background(self) -> None:
-        last_guide = last_pod = last_logo = last_health = 0.0
+        last_guide = last_pod = last_logo = last_health = last_sync = 0.0
         last_icy: dict[str, float] = {}
         last_try: dict[str, float] = {}
         last_rf: dict[str, float] = {}
@@ -189,6 +189,9 @@ class App:
                     artwork.fill_host_photos(self.db)
                     artwork.clean_shared_images(self.db)
                     artwork.cache_logos(self.db, self.data / "images")
+                if now - last_sync > 300 and getattr(self, "sync_sources", None):
+                    last_sync = now
+                    self.sync_sources()
                 if now - last_health > 1800:  # avant les enregistrements : la source répond-elle ?
                     last_health = now
                     self.check_sources(now)
@@ -944,6 +947,24 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                     f["twin"] = twin["name"]
         return out
 
+    def sync_sources() -> dict:
+        """Flux de chaque radio tenus à jour (même nom = même fiche ; source antenne ajoutée/retirée)."""
+        if dab.scan_state["running"] or sdr.fm_scan_state["running"]:
+            return {"skipped": "recherche en cours"}
+        found = radio_found()
+        scanned = {k for k in ("dab", "fm") if db.get(f"scan_found:{k}")}
+        res = multisource.sync(db, found, scanned)
+        if any(res.values()):
+            log.info("synchro des flux : %s", res)
+            db.set("sync_report", {"at": time.time(), **res})
+        return res
+
+    core.sync_sources = sync_sources
+
+    @app.post("/api/radio/sync")
+    def radio_sync():
+        return sync_sources()
+
     @app.get("/api/dab/scan")
     def dab_scan_state():
         return {**dab.scan_state, "found": radio_found()}
@@ -991,6 +1012,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def radio_add_found(request: Request, body: dict = Body(default={})):
         """Ajoute d'un coup toutes les radios trouvées par la clé (ou seulement celles d'un type)."""
         res = add_found(body.get("kind"), favorite=False)
+        sync_sources()
         if background and res["added"]:
             linkdir.link_all_bg(db, after_link)
         return res
@@ -1017,6 +1039,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                     sdr.fm_scan(lambda: time.sleep(2.5))
                 scan_all_state["step"] = "Ajout et rattachement des radios"
                 res = add_found(None, favorite=favorite, skip_unnamed=True)
+                res["sync"] = sync_sources()
                 dups = multisource.duplicates(db)
                 report = {"at": time.time(), "minutes": round((time.time() - t0) / 60, 1),
                           "dab": len(dab.scan_state["found"]), "fm": len(sdr.fm_scan_state["found"]),
@@ -1199,6 +1222,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         else:
             detail = drop_kind(kind)
             core.tuners.fallback.clear()
+            sync_sources()
         reset_note(kind, detail, backup)
         return {"ok": True, "detail": detail}
 

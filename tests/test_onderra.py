@@ -910,3 +910,30 @@ def test_blocked_source_is_explained(client, monkeypatch):
     out = core.recorder.export(rid)
     assert out["status"] == "failed" and "bloquée par le DNS" in out["error"]
     tm.shutdown()
+
+
+def test_sync_sources(client):
+    from onderra import multisource
+    core = client.core
+    db = core.db
+    client.post("/api/stations", json={"id": "rtl", "name": "RTL", "url": "http://127.0.0.1:1/rtl.mp3"})
+    client.post("/api/stations", json={"id": "fm-104-3", "name": "RTL", "url": "fm://104.3", "favorite": False, "separate": True})
+    client.post("/api/stations", json={"id": "fip", "name": "FIP", "url": "http://127.0.0.1:1/fip.mp3", "favorite": False})
+    found = [{"url": "fm://104.3", "name": "RTL", "kind": "fm"}, {"url": "dab://6A/0xf1", "name": "FIP", "kind": "dab"}]
+    rep = multisource.sync(db, found, {"fm", "dab"})
+    # la fiche FM « RTL » rejoint la fiche RTL ; FIP reçoit sa source DAB+ ; favoris inchangés
+    assert not db.one("SELECT 1 FROM stations WHERE id='fm-104-3'")
+    kinds = sorted(x["kind"] for x in multisource.sources_of(db.one("SELECT * FROM stations WHERE id='rtl'")))
+    assert kinds == ["fm", "web"] and rep["merged"]
+    fip = db.one("SELECT * FROM stations WHERE id='fip'")
+    assert fip["favorite"] == 0 and "dab://6A/0xf1" in [x["url"] for x in multisource.sources_of(fip)]
+    # FIP plus captée en DAB+ à la recherche suivante : sa source DAB+ disparaît ; une source à la main reste
+    client.post("/api/stations/rtl/sources", json={"url": "fm://99.9"})
+    rep = multisource.sync(db, [{"url": "fm://104.3", "name": "RTL", "kind": "fm"}], {"fm", "dab"})
+    assert [x["url"] for x in multisource.sources_of(db.one("SELECT * FROM stations WHERE id='fip'"))] == ["http://127.0.0.1:1/fip.mp3"]
+    rtl = [x["url"] for x in multisource.sources_of(db.one("SELECT * FROM stations WHERE id='rtl'"))]
+    assert "fm://99.9" in rtl and "fm://104.3" in rtl
+    # bande jamais scannée : rien n'est retiré
+    multisource.sync(db, [], set())
+    assert "fm://104.3" in [x["url"] for x in multisource.sources_of(db.one("SELECT * FROM stations WHERE id='rtl'"))]
+    core.tuners.shutdown()
