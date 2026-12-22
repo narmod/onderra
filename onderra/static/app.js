@@ -2382,6 +2382,7 @@ async function openSettings(skinsOnly = false) {
     return;
   }
   const opt = (vals, cur, fmt = (x) => x) => vals.map((x) => `<option value="${x}" ${+cur === x ? "selected" : ""}>${fmt(x)}</option>`).join("");
+  const lan = location.origin + location.pathname.replace(/\/$/, "");
   sheet(`<h3>Réglages</h3>
     <div class="field"><label>Skin</label>${skins}</div>
     <div class="field"><label>Apparence</label><div class="seg" data-themeseg>${[["auto", "Comme l'appareil"], ["time", "Clair le jour"], ["dark", "Sombre"], ["light", "Clair"]].map(([k, l]) => `<button type="button" class="${themeMode() === k ? "on" : ""}" data-theme="${k}">${l}</button>`).join("")}</div>
@@ -2397,6 +2398,10 @@ async function openSettings(skinsOnly = false) {
     <label class="switch"><span><b>Tampon sur le disque</b><br><small class="muted">Le retour en arrière et les émissions en cours restent disponibles après un redémarrage ou une mise à jour d'Onderra. Prend effet au prochain redémarrage.</small></span><input type="checkbox" name="buffer_disk" ${s.buffer_disk !== false ? "checked" : ""}></label>
     <label class="switch"><span><b>Coupe-pub dans les enregistrements</b><br><small class="muted">À la fin de chaque enregistrement, les pages de pub repérées (marqueurs des régies, jingles appris) sont retirées. L'original est gardé 7 jours ; Mes émissions › ✂ pour remettre une coupure.</small></span><input type="checkbox" name="ad_cut" ${s.ad_cut !== false ? "checked" : ""}></label>
     <label class="switch"><span><b>Sport en direct par l'antenne</b><br><small class="muted">Pendant un match (repéré dans la grille), l'écoute passe en DAB+ ou FM quand la radio y est captée : quelques secondes de retard au lieu de 20 à 60 s. Les enregistrements restent sur internet.</small></span><input type="checkbox" name="sport_on_air" ${s.sport_on_air !== false ? "checked" : ""}></label>
+    <div class="field"><label>Plex : vos radios en chaînes (à ajouter dans Dispatcharr)</label>
+      <div class="code">${esc(lan)}/plex/playlist.m3u</div><div class="code" style="margin-top:6px">${esc(lan)}/plex/guide.xml</div>
+      <div class="hint">Vos favoris et vos « Ma radio », numérotés à partir de 201, avec le logo, l'émission et le titre à l'écran.</div></div>
+    <label class="switch"><span><b>Enregistrements et podcasts pour Plex</b><br><small class="muted">Copie rangée par radio et par émission dans data/plex, à ajouter dans Plex comme bibliothèque Musique. Podcasts : épisodes téléchargés. Mise à jour toutes les 10 min.</small></span><input type="checkbox" name="plex_library" ${s.plex_library ? "checked" : ""}></label>
     <div class="field"><label>Clé API Radio France (grilles d'Inter, Culture, FIP…)</label><input name="radiofrance_token" type="password" placeholder="${s.radiofrance_token ? "Clé enregistrée — coller pour remplacer" : "Coller la clé"}" autocomplete="off">
       <div class="hint">Gratuite sur <a href="https://developers.radiofrance.fr" target="_blank" rel="noopener" style="color:var(--accent)">developers.radiofrance.fr</a>.</div></div>
     <div class="field"><label>Podcast Index (facultatif : bibliothèque de podcasts en plus d'Apple et fyyd)</label>
@@ -2422,6 +2427,7 @@ async function openSettings(skinsOnly = false) {
     const body = {};
     ["buffer_hours", "demand_minutes", "buffer_kbps", "record_kbps", "preroll_minutes", "linger_minutes"].forEach((k) => body[k] = +card.querySelector(`[name=${k}]`).value);
     body.sport_on_air = card.querySelector("[name=sport_on_air]").checked;
+    body.plex_library = card.querySelector("[name=plex_library]").checked;
     body.ad_cut = card.querySelector("[name=ad_cut]").checked;
     body.buffer_disk = card.querySelector("[name=buffer_disk]").checked;
     body.base_url = card.querySelector("[name=base_url]").value.trim();

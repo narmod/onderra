@@ -1143,3 +1143,101 @@ def test_tunein_prefers_parent_station(monkeypatch):
     monkeypatch.setattr(tunein, "candidates", lambda q, c, types=True: res)
     assert tunein.ranked("Rire et Chansons")[0] == "s14877"
     assert tunein.search("RIRE ET CHANSONS") == "s14877"
+
+
+# ---------------------------------------------------------------- Plex
+def _probe(path):
+    import json
+    import subprocess
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def test_plex_playlist_and_guide(client):
+    import xml.etree.ElementTree as ET
+    db = client.core.db
+    for i, n in (("a", "Radio A"), ("b", "Rire & \"Chansons\""), ("c", "Cachée")):
+        client.post("/api/stations", json={"id": i, "name": n, "url": f"http://x/{i}.mp3"})
+    db.x("UPDATE stations SET hidden=1 WHERE id='c'")
+    client.put("/api/myradio", json=[{"name": "Matin", "items": []}])
+    now = time.time()
+    db.x("INSERT INTO guide(station_id,start,end,title,hosts) VALUES('a',?,?,'Le <Débat>\x01','Léa')", (now - 600, now + 1800))
+    db.x("INSERT INTO guide(station_id,start,end,title) VALUES('a',?,?,'Chevauche')", (now + 1200, now + 5000))
+    pl = client.get("/plex/playlist.m3u").text
+    assert pl.count("#EXTINF") == 3 and "Cachée" not in pl
+    assert "http://testserver/plex/live/a.ts" in pl and 'tvg-chno="201"' in pl
+    # le numéro d'une chaîne reste le même quand l'ordre des favoris change
+    before = {c["id"]: c["number"] for c in client.get("/api/plex").json()["channels"]}
+    client.post("/api/stations/order", json=["b", "a"])
+    assert {c["id"]: c["number"] for c in client.get("/api/plex").json()["channels"]} == before
+    root = ET.fromstring(client.get("/plex/guide.xml").content)
+    ids = {c.get("id") for c in root.iter("channel")}
+    assert all(f'tvg-id="{i}"' in pl for i in ids) and len(ids) == 3
+    for cid in ids:       # programme sans trou ni chevauchement
+        ps = [p for p in root.iter("programme") if p.get("channel") == cid]
+        assert len(ps) > 80 and all(x.get("stop") == y.get("start") for x, y in zip(ps, ps[1:]))
+    assert {"Le <Débat>", "Chevauche"} <= {p.findtext("title") for p in root.iter("programme")}
+    assert client.get("/plex/image/a.jpg").content[:2] == b"\xff\xd8"
+    assert client.get("/plex/live/inconnue.ts").status_code == 404
+
+
+def test_plex_live_picture_and_sound(client, station, tmp_path):
+    """Départ à froid : l'image et le silence partent tout de suite, puis le son de la radio, sans trou d'horodatage."""
+    import subprocess
+    import threading
+    from onderra import plex
+    core = client.core
+    client.post("/api/stations", json={"id": "custom-p", "name": "Test", "url": station})
+    core.tuners.start()
+    ch = plex.Channel(core, lambda w: {"name": "Test", "title": "Essai", "track": w}, "custom-p")
+    out, t0, first = tmp_path / "live.ts", time.time(), None
+    timer = threading.Timer(30, ch.close)
+    timer.start()
+    with open(out, "wb") as fh:
+        while chunk := ch.read():
+            first = first or time.time() - t0
+            fh.write(chunk)
+    timer.join()
+    assert first < 5 and not ch.dir.exists()
+    kinds = {s["codec_type"]: s for s in _probe(out)["streams"]}
+    assert kinds["video"]["codec_name"] == "h264" and kinds["video"]["height"] == 720 and kinds["audio"]["codec_name"] == "aac"
+    pts = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(out)],
+                         capture_output=True, text=True).stdout.replace(",", "").split()
+    pts = [float(x) for x in pts]
+    assert pts[-1] - pts[0] > 20 and max(b - a for a, b in zip(pts, pts[1:])) < 0.05
+    vol = subprocess.run(["ffmpeg", "-hide_banner", "-sseof", "-4", "-i", str(out), "-vn", "-af", "volumedetect", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    assert float(vol.split("mean_volume:")[1].split()[0]) > -40      # la radio, pas le silence
+
+
+def test_plex_library(client):
+    import subprocess
+    from onderra import plex
+    core, db = client.core, client.core.db
+    client.post("/api/stations", json={"id": "s1", "name": "Radio/Un", "url": "http://x/1.mp3"})
+    rec = core.data / "recordings"
+    rec.mkdir(exist_ok=True)
+    pod = core.poddl.root / "1"
+    pod.mkdir(parents=True)
+    for f in (rec / "a.m4a", pod / "e.mp3"):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", str(f)], check=True)
+    now = time.time()
+    rid = db.x("INSERT INTO recordings(station_id,title,start,end,status,file,created) VALUES('s1','Le Débat : suite',?,?,'done','a.m4a',?)", (now - 60, now, now))
+    pid = db.x("INSERT INTO podcasts(feed_url,title) VALUES('http://f','Mon podcast')")
+    db.x("INSERT INTO episodes(podcast_id,guid,title,published,audio_url,local_file,dl) VALUES(?,'g1','Ép. 1',?,'http://a/1.mp3','1/e.mp3','done')", (pid, now))
+    assert plex.sync_library(core)["files"] == 0            # rien tant que le réglage est coupé
+    client.put("/api/settings", json={"plex_library": True})
+    assert plex.sync_library(core) == {"files": 2, "added": 2, "removed": 0}
+    assert plex.sync_library(core)["added"] == 0
+    root = core.data / "plex"
+    m4a = next(root.rglob("*.m4a"))
+    assert m4a.relative_to(root).parts[:2] == ("Radio Un", "Le Débat suite")
+    tags = _probe(m4a)["format"]["tags"]
+    assert tags["album"] == "Le Débat : suite" and tags["album_artist"] == "Radio/Un"
+    core.recorder.delete(rid)
+    (root / "a-moi.txt").write_text("x")
+    assert plex.sync_library(core)["removed"] == 1 and not m4a.parent.exists()
+    client.put("/api/settings", json={"plex_library": False})
+    plex.sync_library(core)
+    assert [f.name for f in root.rglob("*") if f.is_file()] == ["a-moi.txt"]

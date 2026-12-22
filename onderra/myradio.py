@@ -103,9 +103,17 @@ def resolve(db, radio: dict) -> list[dict]:
     return out
 
 
-def stream(core, radio: dict):
-    """Flux MP3 continu de toute la radio (pour Music Assistant, VLC, enceintes) : un ffmpeg par élément."""
+CODECS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "128k", "-ar", "44100", "-ac", "2", "-f", "mp3"],
+          "adts": ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-f", "adts"]}
+
+
+def stream(core, radio: dict, codec: str = "mp3", on_item=None, stop=None):
+    """Flux continu de toute la radio (MP3 pour Music Assistant, VLC, enceintes ; AAC pour Plex) : un ffmpeg par élément."""
     for e in resolve(core.db, radio):
+        if stop is not None and stop.is_set():
+            return
+        if on_item:
+            on_item(e)
         if e["kind"] == "live":
             src = ["-i", f"http://127.0.0.1:{core.port}/api/stations/{e['station_id']}/stream.ts", "-t", str(e["minutes"] * 60)]
         elif e["kind"] == "rec":
@@ -115,11 +123,11 @@ def stream(core, radio: dict):
         else:
             src = ["-i", e["url"]]
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", *src, "-vn", "-af", "afade=t=in:d=1.5",
-               "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "44100", "-ac", "2", "-f", "mp3", "-"]
+               *CODECS[codec], "-"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         try:
             while True:
-                chunk = proc.stdout.read(16384)
+                chunk = proc.stdout.read(16384 if codec == "mp3" else 4096)
                 if not chunk:
                     break
                 yield chunk

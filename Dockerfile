@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     && cd /src/redsea && meson setup build && meson compile -C build && install -m 755 build/redsea /opt/sdr/bin/redsea
 
 FROM python:3.13-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tzdata ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tzdata ca-certificates fonts-inter fonts-dejavu-core \
       welle.io libusb-1.0-0 libsndfile1 libliquid-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=sdr /opt/sdr /opt/sdr
