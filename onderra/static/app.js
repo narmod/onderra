@@ -158,6 +158,38 @@ function logo(st, cls = "logo") {
 }
 const now = () => Date.now() / 1000;
 
+// logos transparents : blanc sur fond sombre, noir sur fond clair, selon ce que contient l'image
+const TONE = JSON.parse(localStorage.getItem("logoTone") || "{}");
+function toneOf(url) {
+  return new Promise((res) => {
+    const im = new Image(); im.crossOrigin = "anonymous";
+    im.onload = () => {
+      try {
+        const c = document.createElement("canvas"); c.width = c.height = 24;
+        const x = c.getContext("2d"); x.drawImage(im, 0, 0, 24, 24);
+        const d = x.getImageData(0, 0, 24, 24).data;
+        let n = 0, tr = 0, lum = 0;
+        for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 40) { tr++; continue; } n++; lum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; }
+        res(tr < 30 ? "opaque" : !n ? "" : lum / n > 190 ? "light" : lum / n < 70 ? "dark" : "mid");
+      } catch (_) { res(""); }
+    };
+    im.onerror = () => res(""); im.src = url;
+  });
+}
+let toneBusy = false;
+async function toneLogos() {
+  if (toneBusy) return; toneBusy = true;
+  try {
+    for (const el of document.querySelectorAll(".img[style*='background-image']:not([data-tone])")) {
+      const m = /url\(['"]?([^'")]+)/.exec(el.getAttribute("style") || ""); if (!m) continue;
+      const u = m[1].replace(/&amp;/g, "&");
+      if (TONE[u] === undefined) { TONE[u] = await toneOf(u); localStorage.setItem("logoTone", JSON.stringify(TONE)); }
+      el.dataset.tone = TONE[u] || "-";
+    }
+  } finally { toneBusy = false; }
+}
+new MutationObserver(() => { clearTimeout(toneLogos.t); toneLogos.t = setTimeout(toneLogos, 250); }).observe(document.documentElement, { childList: true, subtree: true });
+
 // ------------------------------------------------------------------ état
 const S = { settings: {}, stations: [], feedToken: "", installEvt: null };
 
@@ -1073,7 +1105,7 @@ function nowCard(st) {
     <div class="nowc-bg" style="${img ? `background-image:url('${esc(img)}')` : tint(st.name)}"></div>
     <div class="nowc-top">${logo(st, "thumb")}<b>${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}${esc(st.name)}</b>
       <button class="icon-btn nowc-more" data-stsettings="${esc(st.id)}" aria-label="Options de ${esc(st.name)}">${ICON.more}</button></div>
-    <div class="nowc-main"><div class="nowc-badges">${srcBadge(st.buffer)}${rw > 120 ? `<span class="sbadge">↺ ${human(rw)}</span>` : ""}</div>
+    <div class="nowc-main"><div class="nowc-badges">${S.recNow && S.recNow.has(st.id) ? '<span class="sbadge rec">● Enregistre</span>' : ""}${srcBadge(st.buffer)}${rw > 120 ? `<span class="sbadge">↺ ${human(rw)}</span>` : ""}</div>
       <h3>${esc(on ? on.title : np ? np.title : "En direct")}</h3>
       ${on && on.hosts ? `<p>avec ${esc(on.hosts)}</p>` : on && on.subtitle ? `<p>${esc(on.subtitle)}</p>` : ""}
       ${on && np ? `<p class="np">♪ ${esc(np.title)}</p>` : ""}</div>
@@ -1087,14 +1119,46 @@ function recItem(r) {
 function resumeRow(p) {
   const m = p.meta || {}, pct = p.duration ? Math.min(100, (p.position / p.duration) * 100) : 0;
   return `<button class="item" data-resume='${esc(JSON.stringify({ kind: m.kind || "episode", url: m.url, title: m.title, sub: m.sub, art: m.art, key: p.item, position: p.position, duration: p.duration }))}'>
-    ${m.art ? `<div class="thumb" style="background-image:url('${esc(m.art)}')"></div>` : `<div class="thumb">${ICON.play}</div>`}
+    ${m.art ? `<div class="thumb fit img" style="background-image:url('${esc(m.art)}')"></div>` : `<div class="thumb">${ICON.play}</div>`}
     <div class="txt"><b>${esc(m.title || "")}</b><small>${esc(m.sub || "")}${p.duration ? ` · reste ${human(p.duration - p.position)}` : ""} · ${ago(p.updated)}</small><div class="pbar"><i style="width:${pct}%"></i></div></div>
     <div class="side">${ICON.play}</div></button>`;
 }
-const HOME = { mode: localStorage.getItem("homeMode") || "cards" };
+const HOME = { mode: localStorage.getItem("homeMode") || "cards", sort: localStorage.getItem("homeSort") || "mine" };
+const HOME_SORTS = { mine: "Mon ordre", live: "Émission en cours d'abord", recent: "Dernières écoutées", az: "De A à Z" };
+function sortHome(list) {
+  const l = [...list];
+  if (HOME.sort === "recent") l.sort((a, b) => (b.last_played || 0) - (a.last_played || 0));
+  else if (HOME.sort === "az") l.sort((a, b) => a.name.localeCompare(b.name, "fr"));
+  else if (HOME.sort === "live") l.sort((a, b) => (b.on_air ? 1 : 0) - (a.on_air ? 1 : 0));
+  return l;
+}
+// enregistrements en cours (et ceux qui démarrent dans l'heure), en tête de la page Écouter
+function recStrip(recs) {
+  const t = now();
+  const live = recs.filter((r) => r.status === "recording" || r.status === "exporting");
+  const soon = recs.filter((r) => r.status === "scheduled" && r.start > t && r.start - t < 3600).sort((a, b) => a.start - b.start);
+  S.recNow = new Set(live.filter((r) => r.status === "recording").map((r) => r.station_id));
+  if (!live.length && !soon.length) return "";
+  const row = (r) => {
+    const st = S.stations.find((x) => x.id === r.station_id) || { id: r.station_id, name: r.station_name, logo: r.logo, favicon: r.favicon };
+    const rec = r.status === "recording", exp = r.status === "exporting";
+    const pct = Math.max(0, Math.min(100, ((t - r.start) / (r.end - r.start)) * 100));
+    const state = rec ? `<span class="recdot"></span>Enregistre · encore ${human(r.end - t)}` : exp ? "Finalisation (coupe-pub)…" : `Démarre dans ${human(r.start - t)}`;
+    return `<div class="recrow ${rec ? "on" : ""}">${logo(st, "thumb")}
+      <div class="txt"><b>${esc(r.title)}</b><small>${esc(st.name || "")} · ${hm(r.start)}–${hm(r.end)}${r.via ? " · " + esc(r.via === "air" ? "antenne" : r.via) : ""}</small>
+      <small class="rs">${state}${r.warning ? ` · <span class="warn">⚠ ${esc(r.warning)}</span>` : ""}</small>
+      ${rec ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</div>
+      <div class="acts">${rec ? `<button class="btn small" data-play="${esc(st.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:14px;height:14px"')} Direct</button>
+        <button class="btn ghost small" data-play-at="${esc(st.id)}" data-at="${r.start}">⤺ Depuis le début</button>
+        <button class="btn ghost small" data-recstop="${r.id}" data-title="${esc(r.title)}">■ Arrêter</button>` : ""}</div></div>`;
+  };
+  return `<section class="section recstrip"><div class="section-head"><h2>${live.length ? `Enregistrement${live.length > 1 ? "s" : ""} en cours` : "Enregistrements à venir"}</h2><a class="link" href="#/library">Mes émissions ›</a></div>
+    <div class="reclist">${[...live, ...soon].map(row).join("")}</div></section>`;
+}
 views.listen = async (v) => {
-  const [all, guide, resume] = await Promise.all([api("stations?hidden=true"), api("guide").catch(() => ({ stations: [] })), api("progress/recent").catch(() => [])]);
+  const [all, guide, resume, recs] = await Promise.all([api("stations?hidden=true"), api("guide").catch(() => ({ stations: [] })), api("progress/recent").catch(() => []), api("recordings").catch(() => [])]);
   S.stations = all;
+  const strip = recStrip(recs);
   const stations = all.filter((s) => !s.hidden), hidden = all.filter((s) => s.hidden);
   const h = new Date().getHours();
   const hello = h < 5 ? "Bonne nuit" : h < 12 ? "Bonjour" : h < 18 ? "Bon après-midi" : "Bonsoir";
@@ -1114,10 +1178,13 @@ views.listen = async (v) => {
     if (it.start > now() && it.start < now() + 12 * 3600 && (it.kind === "mine" || it.favorite)) upcoming.push({ ...it, station: g.station });
   }
   upcoming.sort((a, b) => a.start - b.start);
-  const grid = () => HOME.mode === "cards" ? `<div class="nowgrid">${stations.map(nowCard).join("")}</div>` : `<div class="grid">${stations.map(stationCard).join("")}</div>`;
+  const grid = () => { const l = sortHome(stations); return HOME.mode === "cards" ? `<div class="nowgrid">${l.map(nowCard).join("")}</div>` : `<div class="grid">${l.map(stationCard).join("")}</div>`; };
+  const heroG = guide.stations.find((g) => g.station.id === heroSt.id);
+  const heroNext = heroG ? heroG.items.filter((it) => it.start >= now() - 60).slice(0, 4) : [];
   const side = resume.length || upcoming.length;
   v.innerHTML = `<div class="phead phead-row"><div><h1>${hello}</h1><p class="muted">${date}</p></div>
     <a class="poste-btn" href="#/poste" aria-label="Mode Poste radio : zapper sur la FM et le DAB+"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2.5"/><path d="M7 8l9-5"/><circle cx="15.5" cy="14" r="3"/><path d="M6.5 12.5h4M6.5 15.5h4"/></svg><span>Poste</span></a></div>
+    <div data-recstrip>${strip}</div>
     <div class="homewrap ${side ? "two" : ""}"><div class="hmain">
     <div class="hero">${on && on.image ? `<div class="logo img show" style="background-image:url('${esc(on.image)}')"><span class="mini-logo" style="background-image:url('${esc(heroSt.art || "")}')"></span></div>` : logo(heroSt)}<div style="min-width:0">
       <div class="k">${P.isLive() && P.cur.id === heroSt.id ? "En écoute" : "Reprendre"}</div>
@@ -1127,9 +1194,12 @@ views.listen = async (v) => {
       ${heroSt.next_show ? `<p class="muted">Ensuite ${hm(heroSt.next_show.start)} · ${esc(heroSt.next_show.title)}</p>` : ""}
       <div class="row"><button class="btn small" data-play="${esc(heroSt.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
       ${on && heroSt.buffer?.first && heroSt.buffer.first <= on.start ? `<button class="btn ghost small" data-play-at="${esc(heroSt.id)}" data-at="${on.start}">⤺ Depuis le début</button>` : ""}</div>
-    </div></div>
+    </div>
+    ${heroNext.length ? `<div class="hero-next"><div class="k">Ensuite sur ${esc(heroSt.name)}</div>${heroNext.map((it) => `<button class="hn" data-prog='${esc(JSON.stringify({ station: heroSt.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, hosts: it.hosts || null, description: it.description || null, image: it.image || null, show_id: it.show_id || null }))}'>
+      <span class="t">${hm(it.start)}</span><span class="n">${esc(it.title)}${it.record ? ' <span class="recdot sm"></span>' : ""}</span></button>`).join("")}
+      <a class="link" href="#/station/${encodeURIComponent(heroSt.id)}">Toute la grille ›</a></div>` : ""}</div>
     <section class="section"><div class="section-head"><h2>En ce moment</h2>
-      <div class="row" style="gap:10px"><div class="seg small-seg"><button class="${HOME.mode === "cards" ? "on" : ""}" data-homemode="cards" aria-label="Grandes cartes">▦</button><button class="${HOME.mode === "list" ? "on" : ""}" data-homemode="list" aria-label="Petites cartes">▤</button></div>
+      <div class="row" style="gap:10px"><select class="homesort" data-homesort aria-label="Ordre des radios">${Object.entries(HOME_SORTS).map(([k, l]) => `<option value="${k}" ${HOME.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select><div class="seg small-seg"><button class="${HOME.mode === "cards" ? "on" : ""}" data-homemode="cards" aria-label="Grandes cartes">▦</button><button class="${HOME.mode === "list" ? "on" : ""}" data-homemode="list" aria-label="Petites cartes">▤</button></div>
       <a class="link" href="#/explore">+ Ajouter</a></div></div>
       <div data-homegrid>${grid()}</div>
       ${hidden.length ? `<p class="muted hid-note">${hidden.length} radio${hidden.length > 1 ? "s" : ""} masquée${hidden.length > 1 ? "s" : ""} : ${hidden.map((s) => `<button class="link" data-stsettings="${esc(s.id)}">${esc(s.name)}</button>`).join(", ")}</p>` : ""}</section>
@@ -1145,6 +1215,8 @@ views.listen = async (v) => {
     try {
       const fresh = await api("stations?hidden=true"); S.stations = fresh;
       stations.splice(0, stations.length, ...fresh.filter((s) => !s.hidden));
+      const rs = await api("recordings").catch(() => null);
+      if (rs) { const box = $("[data-recstrip]", v); if (box) box.innerHTML = recStrip(rs); }
       const g = $("[data-homegrid]", v); if (g) g.innerHTML = grid();
     } catch (_) {}
   }, 30000);
@@ -2498,6 +2570,11 @@ function bind() {
     if ((b = t.closest("[data-fpill]"))) { const [id, k, ...val] = b.dataset.fpill.split("|"); fSet(id, k, val.join("|")); FB[id].refresh(); return; }
     if ((b = t.closest("[data-freset]"))) { const c = FB[b.dataset.freset]; c.reset(); c.refresh(); return; }
     if ((b = t.closest("[data-retry]"))) { route(); return; }
+    if ((b = t.closest("[data-recstop]"))) {
+      if (!confirm(`Arrêter maintenant l'enregistrement « ${b.dataset.title} » ? Ce qui est déjà enregistré est gardé.`)) return;
+      api(`recordings/${b.dataset.recstop}/stop`, { method: "POST" }).then(() => { toast("Enregistrement arrêté, le fichier se prépare"); route(); }).catch((e) => toast(e.message));
+      return;
+    }
     if ((b = t.closest("[data-homemode]"))) { HOME.mode = b.dataset.homemode; localStorage.setItem("homeMode", HOME.mode); route(); return; }
     if ((b = t.closest("[data-resume]"))) { const it = JSON.parse(b.dataset.resume); P.playFile(it); openPlayer(); return; }
     if ((b = t.closest("[data-play]"))) { const st = S.stations.find((s) => s.id === b.dataset.play); if (st) { if (P.cur?.id === st.id) { P.toggle(); openPlayer(); } else P.playStation(st, { open: true }); } return; }
@@ -2557,6 +2634,8 @@ function bind() {
     clearTimeout(fqT); fqT = setTimeout(() => { c.onQ(i.value.trim()); (c.refreshQ || c.refresh)(); }, 400);
   });
   $("#view").addEventListener("change", (e) => {
+    const hs = e.target.closest("[data-homesort]");
+    if (hs) { HOME.sort = hs.value; localStorage.setItem("homeSort", HOME.sort); route(); return; }
     const i = e.target.closest("[data-fq]"); if (!i) return;
     const c = FB[i.dataset.fq]; if (!c || c.live) return;
     c.onQ(i.value.trim()); c.refresh();
