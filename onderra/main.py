@@ -2287,7 +2287,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             r = myradio.get(db, cid[3:])
             if not r:
                 raise HTTPException(404, "chaîne inconnue")
-            return r, lambda title: {"name": r["name"], "title": title or r["name"], "art": None}
+            return r, lambda title: {"name": r["name"], "title": title or r["name"]}
         station_or_404(cid)
         return None, lambda waiting: plex.station_info(enrich(station_or_404(cid)), time.time(), core.recorder.tz(), waiting)
 
@@ -2295,6 +2295,13 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def plex_image(cid: str):
         _, info = plex_info(cid)
         return Response(plex.render(info(""), core.data), media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/plex/logo/{cid}.png")
+    def plex_logo(cid: str):
+        c = next((c for c in plex.channels(db) if c["id"] == cid), None)
+        if not c:
+            raise HTTPException(404, "chaîne inconnue")
+        return Response(plex.logo_png(c, core.data), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
     @app.get("/plex/live/{cid}.ts")
     async def plex_live(cid: str):

@@ -186,7 +186,9 @@ def ffmpeg_command(url: str, out_dir: Path, run: int, kbps: int, meta: bool = Fa
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "+level+verbose" if meta else "warning",
            "-user_agent", USER_AGENT]
     if url.startswith("http"):
-        cmd += ["-icy", "1", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1",
+        # HLS : la fin d'une liste .m3u8 est normale ; « at_eof » la ferait relire en boucle (80 s de silence au départ)
+        hls = url.split("?")[0].split("#")[0].lower().endswith((".m3u8", ".m3u"))
+        cmd += ["-icy", "1", "-reconnect", "1", "-reconnect_streamed", "1", *([] if hls else ["-reconnect_at_eof", "1"]),
                 "-reconnect_delay_max", "15", "-rw_timeout", "20000000"]
     cmd += ["-i", url, "-vn", "-map", "0:a:0",
             "-c:a", "aac", "-b:a", f"{kbps}k", "-ar", "48000", "-ac", "2",
