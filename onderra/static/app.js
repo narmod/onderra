@@ -1123,6 +1123,27 @@ function resumeRow(p) {
     <div class="txt"><b>${esc(m.title || "")}</b><small>${esc(m.sub || "")}${p.duration ? ` · reste ${human(p.duration - p.position)}` : ""} · ${ago(p.updated)}</small><div class="pbar"><i style="width:${pct}%"></i></div></div>
     <div class="side">${ICON.play}</div></button>`;
 }
+// qui écoute (appareils) et quelles radios tournent sur le serveur, avec de quoi les couper
+const LISTEN = { data: null };
+function earsBox(d) {
+  if (!d) return "";
+  const t = now();
+  const others = d.listeners.filter((l) => l.client !== CID);
+  const me = d.listeners.find((l) => l.client === CID);
+  const rows = d.listeners.map((l) => `<div class="item ear"><div class="thumb">${/iPhone|Android|Téléphone/.test(l.name) ? "📱" : /iPad|Tablette/.test(l.name) ? "▭" : "🖥"}</div>
+    <div class="txt"><b>${esc(l.name)}${l.client === CID ? ' <span class="me">cet appareil</span>' : ""}</b>
+    <small>${l.playing ? "" : "en pause · "}${esc(l.station_name || l.title || "")}${l.kind && l.kind !== "live" ? " · " + esc(l.title || "") : ""} · ${t - l.since < 60 ? "à l'instant" : "depuis " + human(t - l.since)}</small></div>
+    <button class="btn ghost small" data-earstop="${esc(l.client)}" data-name="${esc(l.name)}">Couper</button></div>`).join("");
+  const radios = d.radios.map((r) => `<div class="item ear"><div class="txt"><b>${esc(r.station_name || r.station_id)}</b>
+    <small>${r.why.length ? esc(r.why.join(" · ")) : "ouverte, personne n'écoute (fermeture automatique)"} · ${t - r.since < 60 ? "ouverte à l'instant" : "ouverte depuis " + human(t - r.since)}</small></div>
+    ${r.closable ? `<button class="btn ghost small" data-radioclose="${esc(r.station_id)}" data-name="${esc(r.station_name || "")}">Fermer</button>` : `<span class="lock" title="Sert à un enregistrement ou à une émission préchargée">🔒</span>`}</div>`).join("");
+  if (!rows && !radios) return "";
+  return `<section class="section ears"><div class="section-head"><h2>À l'écoute</h2><button class="link" data-rename>Renommer cet appareil</button></div>
+    ${rows ? `<div class="list">${rows}</div>` : `<p class="muted small">Aucun appareil n'écoute en ce moment.</p>`}
+    ${others.length > 1 ? `<div class="row" style="margin-top:8px"><button class="btn ghost small" data-earstopall>Couper les ${others.length} autres appareils</button></div>` : ""}
+    ${radios ? `<h3 class="ears-h">Radios ouvertes sur le serveur <span class="muted">${d.radios.length}</span></h3><div class="list">${radios}</div>` : ""}
+    ${me ? "" : ""}</section>`;
+}
 const HOME = { mode: localStorage.getItem("homeMode") || "cards", sort: localStorage.getItem("homeSort") || "mine" };
 const HOME_SORTS = { mine: "Mon ordre", live: "Émission en cours d'abord", recent: "Dernières écoutées", az: "De A à Z" };
 function sortHome(list) {
@@ -1145,7 +1166,7 @@ function recStrip(recs) {
     const pct = Math.max(0, Math.min(100, ((t - r.start) / (r.end - r.start)) * 100));
     const state = rec ? `<span class="recdot"></span>Enregistre · encore ${human(r.end - t)}` : exp ? "Finalisation (coupe-pub)…" : `Démarre dans ${human(r.start - t)}`;
     return `<div class="recrow ${rec ? "on" : ""}">${logo(st, "thumb")}
-      <div class="txt"><b>${esc(r.title)}</b><small>${esc(st.name || "")} · ${hm(r.start)}–${hm(r.end)}${r.via ? " · " + esc(r.via === "air" ? "antenne" : r.via) : ""}</small>
+      <div class="txt"><b>${esc(r.title)}</b><small>${esc(st.name || "")} · ${hm(r.start)}–${hm(r.end)}${r.via ? " · " + esc([...new Set(String(r.via).split(",").map((k) => ({ fm: "FM", dab: "DAB+", web: "internet", air: "antenne", secours: "secours" })[k.trim()] || k.trim()))].join(", ")) : ""}</small>
       <small class="rs">${state}${r.warning ? ` · <span class="warn">⚠ ${esc(r.warning)}</span>` : ""}</small>
       ${rec ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</div>
       <div class="acts">${rec ? `<button class="btn small" data-play="${esc(st.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:14px;height:14px"')} Direct</button>
@@ -1156,8 +1177,9 @@ function recStrip(recs) {
     <div class="reclist">${[...live, ...soon].map(row).join("")}</div></section>`;
 }
 views.listen = async (v) => {
-  const [all, guide, resume, recs] = await Promise.all([api("stations?hidden=true"), api("guide").catch(() => ({ stations: [] })), api("progress/recent").catch(() => []), api("recordings").catch(() => [])]);
+  const [all, guide, resume, recs, lis] = await Promise.all([api("stations?hidden=true"), api("guide").catch(() => ({ stations: [] })), api("progress/recent").catch(() => []), api("recordings").catch(() => []), api("listen").catch(() => null)]);
   S.stations = all;
+  LISTEN.data = lis;
   const strip = recStrip(recs);
   const stations = all.filter((s) => !s.hidden), hidden = all.filter((s) => s.hidden);
   const h = new Date().getHours();
@@ -1181,7 +1203,7 @@ views.listen = async (v) => {
   const grid = () => { const l = sortHome(stations); return HOME.mode === "cards" ? `<div class="nowgrid">${l.map(nowCard).join("")}</div>` : `<div class="grid">${l.map(stationCard).join("")}</div>`; };
   const heroG = guide.stations.find((g) => g.station.id === heroSt.id);
   const heroNext = heroG ? heroG.items.filter((it) => it.start >= now() - 60).slice(0, 4) : [];
-  const side = resume.length || upcoming.length;
+  const side = resume.length || upcoming.length || earsBox(lis);
   v.innerHTML = `<div class="phead phead-row"><div><h1>${hello}</h1><p class="muted">${date}</p></div>
     <a class="poste-btn" href="#/poste" aria-label="Mode Poste radio : zapper sur la FM et le DAB+"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2.5"/><path d="M7 8l9-5"/><circle cx="15.5" cy="14" r="3"/><path d="M6.5 12.5h4M6.5 15.5h4"/></svg><span>Poste</span></a></div>
     <div data-recstrip>${strip}</div>
@@ -1203,7 +1225,7 @@ views.listen = async (v) => {
       <a class="link" href="#/explore">+ Ajouter</a></div></div>
       <div data-homegrid>${grid()}</div>
       ${hidden.length ? `<p class="muted hid-note">${hidden.length} radio${hidden.length > 1 ? "s" : ""} masquée${hidden.length > 1 ? "s" : ""} : ${hidden.map((s) => `<button class="link" data-stsettings="${esc(s.id)}">${esc(s.name)}</button>`).join(", ")}</p>` : ""}</section>
-    </div><aside class="hside">
+    </div><aside class="hside"><div data-ears>${earsBox(lis)}</div>
     ${resume.length ? `<section class="section"><div class="section-head"><h2>Reprendre l'écoute</h2><span class="muted small">sur tous vos appareils</span></div>
       <div class="list">${resume.slice(0, 4).map(resumeRow).join("")}</div></section>` : ""}
     ${upcoming.length ? `<section class="section"><div class="section-head"><h2>Bientôt</h2><a class="link" href="#/guide">Grilles</a></div>
@@ -1216,6 +1238,8 @@ views.listen = async (v) => {
       const fresh = await api("stations?hidden=true"); S.stations = fresh;
       stations.splice(0, stations.length, ...fresh.filter((s) => !s.hidden));
       const rs = await api("recordings").catch(() => null);
+      const ls = await api("listen").catch(() => null);
+      if (ls) { LISTEN.data = ls; const e = $("[data-ears]", v); if (e) e.innerHTML = earsBox(ls); }
       if (rs) { const box = $("[data-recstrip]", v); if (box) box.innerHTML = recStrip(rs); }
       const g = $("[data-homegrid]", v); if (g) g.innerHTML = grid();
     } catch (_) {}
@@ -2570,6 +2594,26 @@ function bind() {
     if ((b = t.closest("[data-fpill]"))) { const [id, k, ...val] = b.dataset.fpill.split("|"); fSet(id, k, val.join("|")); FB[id].refresh(); return; }
     if ((b = t.closest("[data-freset]"))) { const c = FB[b.dataset.freset]; c.reset(); c.refresh(); return; }
     if ((b = t.closest("[data-retry]"))) { route(); return; }
+    if ((b = t.closest("[data-earstop]"))) {
+      const self = b.dataset.earstop === CID;
+      if (self) { P.stop(true); closePlayer(); beat(true); setTimeout(route, 500); return; }
+      api(`listen/${encodeURIComponent(b.dataset.earstop)}/stop`, { method: "POST", body: { by: deviceName() } }).then(() => { toast(`Écoute coupée sur ${b.dataset.name}`); route(); }).catch((e) => toast(e.message));
+      return;
+    }
+    if ((b = t.closest("[data-earstopall]"))) {
+      const others = (LISTEN.data?.listeners || []).filter((l) => l.client !== CID);
+      Promise.all(others.map((l) => api(`listen/${encodeURIComponent(l.client)}/stop`, { method: "POST", body: { by: deviceName() } }))).then(() => { toast("Écoutes coupées"); route(); });
+      return;
+    }
+    if ((b = t.closest("[data-radioclose]"))) {
+      api(`listen/radios/${encodeURIComponent(b.dataset.radioclose)}/close`, { method: "POST" }).then(() => { if (P.cur && P.cur.id === b.dataset.radioclose) { P.stop(true); closePlayer(); } toast(`${b.dataset.name} fermée`); setTimeout(route, 800); }).catch((e) => toast(e.message));
+      return;
+    }
+    if ((b = t.closest("[data-rename]"))) {
+      const n = prompt("Nom de cet appareil (visible dans « À l'écoute ») :", deviceName());
+      if (n != null) { if (n.trim()) localStorage.setItem("deviceName", n.trim().slice(0, 60)); else localStorage.removeItem("deviceName"); beat(true); setTimeout(route, 400); }
+      return;
+    }
     if ((b = t.closest("[data-recstop]"))) {
       if (!confirm(`Arrêter maintenant l'enregistrement « ${b.dataset.title} » ? Ce qui est déjà enregistré est gardé.`)) return;
       api(`recordings/${b.dataset.recstop}/stop`, { method: "POST" }).then(() => { toast("Enregistrement arrêté, le fichier se prépare"); route(); }).catch((e) => toast(e.message));
@@ -2654,7 +2698,11 @@ function bind() {
 
   // audio
   const a = audio();
-  a.addEventListener("pause", () => { if (!P.switching && !a.ended && a.readyState >= 2) P.wantPlay = false; });
+  a.addEventListener("pause", () => { if (!P.switching && !a.ended && a.readyState >= 2) P.wantPlay = false; setTimeout(() => beat(true), 300); });
+  a.addEventListener("playing", () => beat(true));
+  // en pause, le lecteur arrête de redemander la radio au bout d'une minute : le serveur peut la fermer
+  a.addEventListener("pause", () => { clearTimeout(P.idleT); P.idleT = setTimeout(() => { if (a.paused && P.hls) { try { P.hls.stopLoad(); P.idleStopped = true; } catch (_) {} } }, 60000); });
+  a.addEventListener("play", () => { clearTimeout(P.idleT); if (P.idleStopped && P.hls) { P.idleStopped = false; try { P.hls.startLoad(); } catch (_) {} } });
   ["play", "pause", "playing"].forEach((ev) => a.addEventListener(ev, () => { if (ev !== "pause") P.setLoading(false); P.render(); }));
   a.addEventListener("waiting", () => P.setLoading(true));
   a.addEventListener("canplay", () => P.setLoading(false));
@@ -2704,8 +2752,36 @@ function confirmDelete(b) {
 }
 
 // ------------------------------------------------------------------ boucle
+// cet appareil se signale au serveur : on voit qui écoute quoi, et on peut couper une écoute oubliée ailleurs
+const CID = localStorage.getItem("clientId") || (() => { const v = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); localStorage.setItem("clientId", v); return v; })();
+function autoDeviceName() {
+  const u = navigator.userAgent;
+  const dev = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? "iPad" : /Android/.test(u) ? (/Mobile/.test(u) ? "Téléphone Android" : "Tablette Android")
+    : /Windows/.test(u) ? "PC Windows" : /Macintosh/.test(u) ? "Mac" : /CrOS/.test(u) ? "Chromebook" : /Linux/.test(u) ? "PC Linux" : "Appareil";
+  const br = /Edg\//.test(u) ? "Edge" : /Firefox\//.test(u) ? "Firefox" : /Chrome\//.test(u) ? "Chrome" : /Safari\//.test(u) ? "Safari" : "";
+  return br ? `${dev} · ${br}` : dev;
+}
+const deviceName = () => localStorage.getItem("deviceName") || autoDeviceName();
+let beatAt = 0, beatKey = "";
+function beat(force = false) {
+  const a = audio();
+  const playing = !!(P.cur && !a.paused);
+  const body = { client: CID, name: deviceName(), station_id: P.cur && P.cur.station ? P.cur.station.id : null, kind: P.cur ? P.cur.kind : null, title: P.cur ? P.cur.title : "", playing };
+  const key = JSON.stringify(body);
+  if (!force && key === beatKey && now() - beatAt < 15) return;
+  if (!P.cur && !beatKey) return;
+  beatKey = P.cur ? key : ""; beatAt = now();
+  api("listen/beat", { method: "POST", body }).then((r) => {
+    if (r && r.stop && P.cur) {
+      P.stop(true); P.wantPlay = false; closePlayer();
+      toast(`Écoute coupée depuis ${r.by}`);
+    }
+  }).catch(() => {});
+}
+
 function tick() {
   const d = new Date();
+  beat();
   P.watchdog();
   if (d.getSeconds() === 0) applyTheme();
   $("#clock").textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`;

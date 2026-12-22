@@ -717,6 +717,95 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return {"ok": True}
 
     # ------------------------------------------------------------ direct + tampon
+    # ------------------------------------------------------------ appareils qui écoutent
+    # chaque lecteur se signale toutes les 15 s ; on peut couper l'écoute d'un appareil depuis un autre
+    listeners: dict[str, dict] = {}
+    kicked: dict[str, dict] = {}
+
+    def listener_rows() -> list[dict]:
+        t = time.time()
+        for cid in [c for c, x in listeners.items() if t - x["seen"] > 75]:
+            listeners.pop(cid, None)
+        names = {s["id"]: s["name"] for s in db.q("SELECT id, name FROM stations")}
+        return [{"client": cid, **{k: v for k, v in x.items() if k != "ip"}, "station_name": names.get(x.get("station_id"))}
+                for cid, x in sorted(listeners.items(), key=lambda kv: -kv[1]["since"])]
+
+    @app.post("/api/listen/beat")
+    def listen_beat(request: Request, b: dict = Body(...)):
+        cid = str(b.get("client") or "")[:40]
+        if not cid:
+            raise HTTPException(400, "client manquant")
+        k = kicked.pop(cid, None)
+        if k and time.time() - k["at"] < 600 and (b.get("station_id") or b.get("playing")):
+            listeners.pop(cid, None)
+            return {"stop": True, "by": k.get("by") or "un autre appareil"}
+        if not b.get("playing") and not b.get("station_id"):
+            listeners.pop(cid, None)
+            return {"stop": False}
+        prev = listeners.get(cid) or {}
+        same = prev.get("station_id") == b.get("station_id") and prev.get("title") == b.get("title")
+        listeners[cid] = {
+            "name": str(b.get("name") or "Appareil")[:60], "station_id": b.get("station_id"), "kind": b.get("kind") or "live",
+            "title": str(b.get("title") or "")[:120], "playing": bool(b.get("playing")),
+            "since": prev.get("since") if same and prev.get("since") else time.time(), "seen": time.time(),
+            "ip": request.client.host if request.client else "",
+        }
+        return {"stop": False}
+
+    @app.get("/api/listen")
+    def listen_list():
+        rows = listener_rows()
+        busy = {}
+        with core.tuners.lock:
+            wants = {sid: dict(w) for sid, w in core.tuners.wants.items()}
+            running = {sid: t.started for sid, t in core.tuners.tuners.items() if t.running()}
+        names = {s["id"]: (s["name"], s["always_buffer"]) for s in db.q("SELECT id, name, always_buffer FROM stations")}
+        t = time.time()
+        for sid, since in running.items():
+            why = []
+            w = wants.get(sid, {})
+            if any(k.startswith("rec") and v > t for k, v in w.items()):
+                why.append("enregistrement")
+            if any(k.startswith("show") and v > t for k, v in w.items()):
+                why.append("émission préchargée")
+            if w.get("alarm", 0) > t:
+                why.append("réveil")
+            if names.get(sid, ("", 0))[1]:
+                why.append("toujours en mémoire")
+            if any(r["station_id"] == sid and r["kind"] == "live" for r in rows):
+                why.append("écoute")
+            elif w.get("listen", 0) > t:
+                why.append(f"écoutée récemment (fermeture dans {int((w['listen'] - t) // 60) + 1} min)")
+            busy[sid] = {"station_id": sid, "station_name": names.get(sid, (sid, 0))[0], "since": since, "why": why,
+                         "closable": not any(x in why for x in ("enregistrement", "émission préchargée", "réveil", "toujours en mémoire"))}
+        return {"listeners": rows, "radios": sorted(busy.values(), key=lambda x: x["station_name"] or "")}
+
+    def release_listen(sid: str | None) -> None:
+        """Plus personne n'écoute cette radio : on rend la main au récepteur tout de suite (enregistrements intacts)."""
+        if not sid or any(r["station_id"] == sid for r in listener_rows()):
+            return
+        with core.tuners.lock:
+            core.tuners.wants.get(sid, {}).pop("listen", None)
+        core.tuners.tick()
+
+    @app.post("/api/listen/{cid}/stop")
+    def listen_stop(cid: str, b: dict = Body(default={})):
+        x = listeners.pop(cid, None)
+        kicked[cid] = {"at": time.time(), "by": str((b or {}).get("by") or "")[:60]}
+        if x:
+            release_listen(x.get("station_id"))
+        return {"ok": True, "was": x and x.get("station_id")}
+
+    @app.post("/api/listen/radios/{sid}/close")
+    def listen_close_radio(sid: str):
+        """Coupe une radio ouverte pour l'écoute : les appareils qui l'écoutent s'arrêtent, les enregistrements continuent."""
+        for cid, x in list(listeners.items()):
+            if x.get("station_id") == sid:
+                listeners.pop(cid, None)
+                kicked[cid] = {"at": time.time(), "by": "la fermeture de la radio"}
+        release_listen(sid)
+        return {"ok": True, "running": core.tuners.status(sid)["running"]}
+
     @app.post("/api/stations/{sid}/tune")
     def tune(sid: str):
         station_or_404(sid)

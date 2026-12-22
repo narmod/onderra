@@ -671,3 +671,9 @@ body[data-mode="light"] .hero { box-shadow: 0 10px 30px rgba(0,0,0,.06); }
 .item .thumb.fit { background-size: contain; background-repeat: no-repeat; background-color: #fff; }
 .img[data-tone=light] { background-color: #2a2d33 !important; }
 .img[data-tone=dark] { background-color: #fff !important; }
+.ears .item.ear .thumb { font-size: 20px; background: var(--card2); }
+.ears .me { font-size: 11px; font-weight: 600; color: var(--accent); margin-left: 4px; }
+.ears .txt small { white-space: normal; }
+.ears-h { font: 600 15px var(--sans, inherit); margin: 14px 2px 8px; }
+.ears .lock { font-size: 16px; padding: 0 6px; }
+.ears .item .btn { flex: none; }

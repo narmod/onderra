@@ -1241,3 +1241,31 @@ def test_plex_library(client):
     client.put("/api/settings", json={"plex_library": False})
     plex.sync_library(core)
     assert [f.name for f in root.rglob("*") if f.is_file()] == ["a-moi.txt"]
+
+
+def test_listeners_and_remote_stop(client, station):
+    st = client.post("/api/stations", json={"name": "Ecoute FM", "url": station, "id": "custom-ear"}).json()
+    client.core.tuners.touch(st["id"])
+    wait_segments(client.core, st["id"], 1)
+    b = {"client": "phone1", "name": "iPhone · Safari", "station_id": st["id"], "kind": "live", "title": "Ecoute FM", "playing": True}
+    assert client.post("/api/listen/beat", json=b).json()["stop"] is False
+    client.post("/api/listen/beat", json={**b, "client": "pc1", "name": "PC Windows · Chrome"})
+    d = client.get("/api/listen").json()
+    assert {x["client"] for x in d["listeners"]} == {"phone1", "pc1"}
+    radio = next(r for r in d["radios"] if r["station_id"] == st["id"])
+    assert "écoute" in radio["why"] and radio["closable"]
+    # couper le téléphone depuis le PC : son prochain signal lui dit de s'arrêter
+    assert client.post("/api/listen/phone1/stop", json={"by": "PC Windows · Chrome"}).json()["ok"]
+    r = client.post("/api/listen/beat", json=b).json()
+    assert r["stop"] is True and r["by"] == "PC Windows · Chrome"
+    # le PC écoute encore : la radio reste ouverte ; une fois fermée, plus de besoin « écoute »
+    assert client.core.tuners.wants[st["id"]].get("listen")
+    client.post(f"/api/listen/radios/{st['id']}/close")
+    assert "listen" not in client.core.tuners.wants.get(st["id"], {})
+    assert client.post("/api/listen/beat", json={**b, "client": "pc1"}).json()["stop"] is True
+    # un enregistrement en cours protège la radio
+    client.core.tuners.want(st["id"], "rec99", time.time() + 600)
+    client.core.tuners.touch(st["id"])
+    client.core.tuners.tick()
+    radio = next(r for r in client.get("/api/listen").json()["radios"] if r["station_id"] == st["id"])
+    assert "enregistrement" in radio["why"] and not radio["closable"]
