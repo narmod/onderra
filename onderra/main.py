@@ -20,7 +20,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import details, linkdir, multisource, myradio, poddl, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
+from . import details, linkdir, multisource, myradio, plex, poddl, __version__, APP_NAME, artwork, dab, mytuner, rflive, sdr, sources, tuner, webgrids
 from .db import DB
 from .recorder import Recorder
 from .tuner import TunerManager
@@ -53,6 +53,7 @@ DEFAULTS = {
     "ha_url": "",               # Home Assistant, pour Music Assistant (ex. http://192.168.3.3:8123)
     "ha_token": "",             # jeton longue durée créé dans le profil HA
     "ha_notify": "",            # service de notification HA (ex. mobile_app_iphone_d_arnaud) ; vide = notification persistante
+    "plex_library": False,      # copie rangée des enregistrements et podcasts dans data/plex (bibliothèque Plex)
     "podcastindex_key": "",     # Podcast Index (facultatif, gratuit sur api.podcastindex.org)
     "podcastindex_secret": "",
     "dab_url": "integre",       # récepteur DAB+ : « integre » (welle-cli lancé par Onderra) ou adresse d'un welle-cli externe
@@ -319,7 +320,7 @@ class App:
         self.tuners.shutdown()
 
     def _background(self) -> None:
-        last_guide = last_pod = last_logo = last_health = last_sync = 0.0
+        last_guide = last_pod = last_logo = last_health = last_sync = last_plex = 0.0
         last_backup_day = ""
         last_icy: dict[str, float] = {}
         last_try: dict[str, float] = {}
@@ -386,6 +387,11 @@ class App:
                         for p in self.db.q("SELECT id FROM podcasts"):
                             sources.refresh_podcast(self.db, p["id"])
                         self.poddl.auto()
+                if now - last_plex > 600 and (self.settings().get("plex_library") or self.db.get(plex.MANIFEST)):
+                    last_plex = now
+                    with self._act("plex", "Dossier pour Plex") as a:
+                        r = plex.sync_library(self)
+                        a.result = f"{r['files']} fichiers, {r['added']} ajoutés, {r['removed']} retirés"
                 # Radio France : émission précédente / en cours / suivante, sans clé (toutes les 60 s)
                 for st in self.db.q("SELECT id, guide_ref FROM stations WHERE guide_provider='radiofrance' "
                                     "AND guide_ref IS NOT NULL AND favorite=1"):
@@ -2171,6 +2177,66 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             lines.append(f'#EXTINF:-1,{r["name"]}')
             lines.append(f"{base}/api/myradio/{r['id']}/stream.mp3")
         return Response("\n".join(lines) + "\n", media_type="audio/x-mpegurl")
+
+    # ------------------------------------------------------------ Plex (chaînes, programme, bibliothèque)
+    plex_streams: set = set()
+
+    def plex_base(request: Request) -> str:
+        return str(request.base_url).rstrip("/")   # adresse par laquelle Plex ou Dispatcharr nous joint
+
+    @app.get("/plex/playlist.m3u")
+    def plex_playlist(request: Request):
+        return Response(plex.playlist(db, plex_base(request)), media_type="audio/x-mpegurl")
+
+    @app.get("/plex/guide.xml")
+    def plex_guide(request: Request):
+        return Response(plex.guide(db, plex_base(request)), media_type="application/xml")
+
+    def plex_info(cid: str):
+        """Fonction qui donne les textes de l'image du moment ; 404 si la chaîne n'existe pas."""
+        if cid.startswith("my-"):
+            r = myradio.get(db, cid[3:])
+            if not r:
+                raise HTTPException(404, "chaîne inconnue")
+            return r, lambda title: {"name": r["name"], "title": title or r["name"], "art": None}
+        station_or_404(cid)
+        return None, lambda waiting: plex.station_info(enrich(station_or_404(cid)), time.time(), core.recorder.tz(), waiting)
+
+    @app.get("/plex/image/{cid}.jpg")
+    def plex_image(cid: str):
+        _, info = plex_info(cid)
+        return Response(plex.render(info(""), core.data), media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/plex/live/{cid}.ts")
+    async def plex_live(cid: str):
+        from fastapi.responses import StreamingResponse
+        from starlette.concurrency import run_in_threadpool
+        radio, info = await run_in_threadpool(plex_info, cid)
+        if len(plex_streams) >= plex.MAX_STREAMS:
+            raise HTTPException(503, "trop de chaînes lues en même temps")
+        slot = object()
+        plex_streams.add(slot)
+        try:
+            ch = await run_in_threadpool(plex.Channel, core, info, None if radio else cid, radio)
+        except BaseException:
+            plex_streams.discard(slot)
+            raise
+
+        async def gen():
+            try:
+                while chunk := await run_in_threadpool(ch.read):
+                    yield chunk
+            finally:
+                plex_streams.discard(slot)
+                ch.close()
+        # « identity » : jamais compressé à la volée, ce qui retarderait la vidéo
+        return StreamingResponse(gen(), media_type="video/mp2t", headers={"Cache-Control": "no-cache", "Content-Encoding": "identity"})
+
+    @app.get("/api/plex")
+    def plex_status():
+        files = db.get(plex.MANIFEST, {}) or {}
+        return {"channels": [{k: c[k] for k in ("id", "name", "number", "group")} for c in plex.channels(db)],
+                "library": bool(core.settings().get("plex_library")), "files": len(files), "streams": len(plex_streams)}
 
     # ------------------------------------------------------------ Ma radio
     @app.get("/api/myradio")
