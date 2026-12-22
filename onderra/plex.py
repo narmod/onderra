@@ -39,12 +39,17 @@ MANIFEST = "plex_library"
 
 
 # ---------------------------------------------------------------- chaînes
+def logos(st: dict) -> list[str]:
+    """Logos connus de la radio, du préféré au secours (une adresse peut avoir disparu)."""
+    return list(dict.fromkeys(a for a in (st.get("logo_custom"), st.get("logo_file"), st.get("logo"), st.get("favicon")) if a))
+
+
 def channels(db) -> list[dict]:
     """Radios favorites visibles puis « Ma radio », avec un numéro qui ne change plus une fois donné."""
     out = [{"id": st["id"], "name": st["name"], "group": "Radios", "station": st,
-            "art": st.get("logo_custom") or st.get("logo_file") or st.get("logo") or st.get("favicon") or ""}
+            "arts": logos(st)}
            for st in db.q("SELECT * FROM stations WHERE favorite=1 AND COALESCE(hidden,0)=0 ORDER BY position, name COLLATE NOCASE")]
-    out += [{"id": "my-" + r["id"], "name": r["name"], "group": "Mes radios", "radio": r, "art": ""} for r in myradio.load(db)]
+    out += [{"id": "my-" + r["id"], "name": r["name"], "group": "Mes radios", "radio": r, "arts": []} for r in myradio.load(db)]
     known = db.get(NUMBERS, {}) or {}
     numbers = dict(known)
     used = set(numbers.values())
@@ -69,13 +74,19 @@ def absolute(base: str, art: str | None) -> str:
     return f"{base}/{art}" if art and art.startswith("api/") else (art or f"{base}/icons/icon-512.png")
 
 
+def logo_url(base: str, cid: str) -> str:
+    """Logo carré en PNG fait par Onderra : Plex ne lit pas le SVG et l'adresse d'origine peut disparaître."""
+    from urllib.parse import quote
+    return f"{base}/plex/logo/{quote(cid, safe='')}.png"
+
+
 def playlist(db, base: str) -> str:
     from urllib.parse import quote
     lines = [f'#EXTM3U url-tvg="{base}/plex/guide.xml"']
     for c in channels(db):
         name = re.sub(r'[\r\n",]+', " ", c["name"]).strip()
         lines.append(f'#EXTINF:-1 tvg-id="{tvg_id(c["id"])}" tvg-chno="{c["number"]}" tvg-name="{name}" '
-                     f'tvg-logo="{absolute(base, c["art"])}" group-title="{c["group"]}",{name}')
+                     f'tvg-logo="{logo_url(base, c["id"])}" group-title="{c["group"]}",{name}')
         lines.append(f"{base}/plex/live/{quote(c['id'], safe='')}.ts")
     return "\n".join(lines) + "\n"
 
@@ -113,7 +124,7 @@ def guide(db, base: str, now: float | None = None, days: int = 8) -> str:
     head, body = [], []
     for c in channels(db):
         cid = quoteattr(tvg_id(c["id"]))
-        logo = absolute(base, c["art"])
+        logo = logo_url(base, c["id"])
         head.append(f'<channel id={cid}><display-name>{escape(c["name"])}</display-name>'
                     f'<display-name>{c["number"]}</display-name><icon src={quoteattr(logo)}/></channel>')
         rows = db.q("SELECT start,end,title,subtitle,description,hosts,image FROM guide WHERE station_id=? AND end>? AND start<? "
@@ -127,7 +138,7 @@ def guide(db, base: str, now: float | None = None, days: int = 8) -> str:
             if text:
                 x.append(f'<desc lang="fr">{escape(text)}</desc>')
             x.append('<category lang="fr">Radio</category>')
-            x.append(f'<icon src={quoteattr(absolute(base, p.get("image") or c["art"]))}/></programme>')
+            x.append(f'<icon src={quoteattr(absolute(base, p["image"]) if p.get("image") else logo)}/></programme>')
             body.append("".join(x))
     xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="Onderra">\n' + "\n".join(head + body) + "\n</tv>\n")
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", xml)   # interdits en XML
@@ -147,6 +158,42 @@ def font(kind: str, size: int):
         path = next((f"{d}/{n}" for n in FONT_FILES[kind] for d in FONT_DIRS if os.path.exists(f"{d}/{n}")), None)
         _fonts[kind, size] = ImageFont.truetype(path, size) if path else ImageFont.load_default(size)
     return _fonts[kind, size]
+
+
+def svg_png(raw: bytes) -> bytes:
+    """SVG → PNG par ffmpeg (librsvg), qui a besoin d'un vrai fichier."""
+    with tempfile.TemporaryDirectory(prefix="onderra-svg-") as d:
+        src = Path(d) / "a.svg"
+        src.write_bytes(raw)
+        return subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "svg_pipe", "-c:v", "librsvg", "-width", "800", "-height", "800",
+                               "-i", str(src), "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"],
+                              capture_output=True, check=True, timeout=15).stdout
+
+
+def first_picture(data_dir: Path, arts: list[str]):
+    return next((p for p in (picture(data_dir, a) for a in arts) if p is not None), None)
+
+
+def logo_tile(name: str, logo, size: int):
+    """Vignette carrée : logo sur fond blanc, sinon initiales."""
+    from PIL import Image, ImageDraw
+    if logo is None:
+        tile = Image.new("RGB", (size, size), (196, 72, 48))
+        letters = "".join(w[0] for w in re.findall(r"\w+", name)[:2]).upper() or "O"
+        ImageDraw.Draw(tile).text((size / 2, size / 2), letters, font=font("bold", round(size * 0.4)), fill="white", anchor="mm")
+        return tile
+    tile = Image.new("RGB", (size, size), (255, 255, 255))
+    room = size * 0.84
+    k = min(room / logo.width, room / logo.height)
+    m = logo.resize((max(1, round(logo.width * k)), max(1, round(logo.height * k))))
+    tile.paste(m, ((size - m.width) // 2, (size - m.height) // 2), m)
+    return tile
+
+
+def logo_png(channel: dict, data_dir: Path) -> bytes:
+    buf = io.BytesIO()
+    logo_tile(channel["name"], first_picture(data_dir, channel["arts"]), 512).save(buf, "PNG")
+    return buf.getvalue()
 
 
 def picture(data_dir: Path, art: str | None):
@@ -171,6 +218,8 @@ def picture(data_dir: Path, art: str | None):
                         raise ValueError("image trop lourde")
         else:
             raise ValueError("adresse d'image non prise en charge")
+        if b"<svg" in raw[:4096].lower():
+            raw = svg_png(raw)
         img = Image.open(io.BytesIO(raw))
         if img.width * img.height > 40_000_000:
             raise ValueError("image trop grande")
@@ -210,7 +259,7 @@ def _wrap(draw, text: str, fnt, width: int, lines: int) -> list[str]:
 def render(info: dict, data_dir: Path) -> bytes:
     """Image 1280 × 720 : logo de la radio, émission, animateurs, avancement, titre diffusé, suite."""
     from PIL import Image, ImageDraw, ImageFilter
-    logo = picture(data_dir, info.get("art"))
+    logo = first_picture(data_dir, info.get("arts") or [])
     cover = picture(data_dir, info.get("image"))
     img = Image.new("RGB", (W, H), (18, 20, 28))
     back = cover or logo
@@ -227,19 +276,12 @@ def render(info: dict, data_dir: Path) -> bytes:
     x0, y0, size = 80, 150, 380
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, size - 1, size - 1), 28, fill=255)
-    tile = Image.new("RGB", (size, size), (255, 255, 255))
-    main = cover or logo
-    if main is None:
-        tile = Image.new("RGB", (size, size), (196, 72, 48))
-        letters = "".join(w[0] for w in re.findall(r"\w+", info["name"])[:2]).upper() or "O"
-        ImageDraw.Draw(tile).text((size / 2, size / 2), letters, font=font("bold", 150), fill="white", anchor="mm")
-    elif main is cover:
-        k = max(size / main.width, size / main.height)
-        m = main.resize((max(1, round(main.width * k)), max(1, round(main.height * k))))
-        tile.paste(m, ((size - m.width) // 2, (size - m.height) // 2), m)
+    if cover is None:
+        tile = logo_tile(info["name"], logo, size)
     else:
-        k = min((size - 60) / main.width, (size - 60) / main.height)
-        m = main.resize((max(1, round(main.width * k)), max(1, round(main.height * k))))
+        tile = Image.new("RGB", (size, size), (255, 255, 255))
+        k = max(size / cover.width, size / cover.height)
+        m = cover.resize((max(1, round(cover.width * k)), max(1, round(cover.height * k))))
         tile.paste(m, ((size - m.width) // 2, (size - m.height) // 2), m)
     img.paste(tile, (x0, y0), mask)
 
@@ -280,7 +322,7 @@ def station_info(st: dict, now: float, tz, waiting: str = "") -> dict:
     def hm(t):
         return dt.datetime.fromtimestamp(t, tz).strftime("%H:%M")
     on, nxt, np = st.get("on_air") or {}, st.get("next_show") or {}, st.get("now_playing") or {}
-    info = {"name": st["name"], "art": st.get("art"), "title": on.get("title"), "hosts": on.get("hosts"),
+    info = {"name": st["name"], "arts": logos(st), "title": on.get("title"), "hosts": on.get("hosts"),
             "subtitle": on.get("subtitle"), "image": np.get("image") or on.get("image"), "track": np.get("title"),
             "next": f"{hm(nxt['start'])}  {nxt['title']}" if nxt else None}
     if on and on["end"] > on["start"]:
@@ -485,7 +527,7 @@ def library_items(core) -> dict[str, dict]:
     db, out = core.db, {}
     tz = core.recorder.tz()
 
-    def add(src: Path, artist: str, album: str, title: str, at: float, art: str | None, key: str):
+    def add(src: Path, artist: str, album: str, title: str, at: float, arts: list[str], key: str):
         if not src.is_file():
             return
         day = dt.datetime.fromtimestamp(at or 0, tz)
@@ -493,7 +535,7 @@ def library_items(core) -> dict[str, dict]:
         if rel + src.suffix in out:
             rel += f" ({key})"
         stat = src.stat()
-        out[rel + src.suffix] = {"src": str(src), "sig": [stat.st_size, int(stat.st_mtime), artist, album, title], "art": art,
+        out[rel + src.suffix] = {"src": str(src), "sig": [stat.st_size, int(stat.st_mtime), artist, album, title], "arts": arts,
                                  "tags": {"title": f"{day:%d/%m/%Y} – {title}", "artist": artist, "album_artist": artist, "album": album,
                                           "date": f"{day:%Y-%m-%d}", "genre": "Radio", "disc": str(day.year), "track": str(day.timetuple().tm_yday)}}
 
@@ -501,11 +543,11 @@ def library_items(core) -> dict[str, dict]:
                   "LEFT JOIN stations s ON s.id=r.station_id LEFT JOIN shows sh ON sh.id=r.show_id "
                   "WHERE r.status='done' AND r.file IS NOT NULL ORDER BY r.start"):
         add(core.data / "recordings" / r["file"], r["station_name"] or "Onderra", r["show_title"] or r["title"], r["title"], r["start"],
-            r["logo_custom"] or r["logo_file"] or r["logo"] or r["favicon"], f"rec{r['id']}")
+            logos(r), f"rec{r['id']}")
     for e in db.q("SELECT e.*, p.title podcast, p.image podcast_image FROM episodes e JOIN podcasts p ON p.id=e.podcast_id "
                   "WHERE e.dl='done' AND e.local_file IS NOT NULL ORDER BY e.published"):
         name = e["podcast"] or "Podcast"
-        add(core.poddl.root / e["local_file"], name, name, e["title"] or "Épisode", e["published"], e["podcast_image"], e["guid"][-8:])
+        add(core.poddl.root / e["local_file"], name, name, e["title"] or "Épisode", e["published"], [e["podcast_image"]] if e["podcast_image"] else [], e["guid"][-8:])
     return out
 
 
@@ -542,13 +584,7 @@ def sync_library(core) -> dict:
         have[rel] = it["sig"]
         added += 1
         cover = dest.parent / "cover.jpg"
-        if not cover.exists() and (img := picture(core.data, it["art"])) is not None:
-            from PIL import Image
-            sq = Image.new("RGB", (800, 800), "white")
-            m = img.copy()
-            k = min(720 / m.width, 720 / m.height)
-            m = m.resize((max(1, round(m.width * k)), max(1, round(m.height * k))))
-            sq.paste(m, ((800 - m.width) // 2, (800 - m.height) // 2), m)
-            sq.save(cover, "JPEG", quality=90)
+        if not cover.exists() and (img := first_picture(core.data, it["arts"])) is not None:
+            logo_tile("", img, 800).save(cover, "JPEG", quality=90)
     core.db.set(MANIFEST, have)
     return {"files": len(have), "added": added, "removed": removed}

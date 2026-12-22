@@ -1269,3 +1269,30 @@ def test_listeners_and_remote_stop(client, station):
     client.core.tuners.tick()
     radio = next(r for r in client.get("/api/listen").json()["radios"] if r["station_id"] == st["id"])
     assert "enregistrement" in radio["why"] and not radio["closable"]
+
+
+def test_hls_source_starts_fast():
+    """Sur une liste HLS, « reconnect_at_eof » relit la liste en boucle : RTL restait muette 80 s au démarrage."""
+    from pathlib import Path as P
+    from onderra.tuner import ffmpeg_command
+    assert "-reconnect_at_eof" not in ffmpeg_command("https://x/live/master.m3u8?a=1", P("/tmp"), 1, 96, meta=True)
+    assert "-reconnect_at_eof" in ffmpeg_command("https://x/live.mp3", P("/tmp"), 1, 96, meta=True)
+
+
+def test_plex_logos(client):
+    """Logo SVG converti sans être déformé, adresse disparue remplacée par le logo de secours, sinon initiales."""
+    import io
+    from PIL import Image
+    db, img = client.core.db, client.core.data / "images"
+    img.mkdir(exist_ok=True)
+    (img / "a.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 30"><rect width="60" height="30" fill="red"/></svg>')
+    client.post("/api/stations", json={"id": "a", "name": "A", "url": "http://x/a.mp3"})
+    client.post("/api/stations", json={"id": "b", "name": "B", "url": "http://x/b.mp3"})
+    db.x("UPDATE stations SET logo_custom='api/images/disparu.png', logo_file='api/images/a.svg' WHERE id='a'")
+    db.x("UPDATE stations SET logo_custom=NULL, logo_file=NULL, logo=NULL, favicon=NULL WHERE id='b'")
+    a = Image.open(io.BytesIO(client.get("/plex/logo/a.png").content)).convert("RGB")
+    assert a.size == (512, 512) and a.getpixel((256, 256))[1] < 60          # le logo rouge
+    assert a.getpixel((256, 60)) == (255, 255, 255)                          # deux fois plus large que haut
+    b = Image.open(io.BytesIO(client.get("/plex/logo/b.png").content)).convert("RGB")
+    assert b.getpixel((5, 5)) == (196, 72, 48)
+    assert "/plex/logo/a.png" in client.get("/plex/playlist.m3u").text
