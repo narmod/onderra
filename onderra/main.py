@@ -39,6 +39,7 @@ DEFAULTS = {
     "backup_keep": 14,          # sauvegardes de nuit de la base gardées (data/sauvegardes)
     "ad_cut": True,             # coupe-pub à la fin des enregistrements (marqueurs des régies, jingles appris)
     "ad_keep_days": 7,          # original gardé N jours après la coupe (pour remettre une coupure)
+    "prefer_clean_streams": True,  # flux du diffuseur avant les flux avec pub ajoutée (régie, TuneIn, myTuner)
     "sport_on_air": True,       # sport en direct : écouter par l'antenne (DAB+/FM) si la radio y est captée
     "source_priority": {"listen": ["web", "dab", "fm"], "record": ["web", "dab", "fm"], "sport": ["fm", "dab", "web"]},  # Admin › Priorité des flux
     "linger_minutes": 10,       # récepteur gardé actif après l'écoute (zapping)
@@ -642,6 +643,23 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 if a <= now < b:
                     return {"title": sh["title"], "subtitle": None, "start": a, "end": b}
         return None
+
+    @app.get("/api/onair")
+    def onair():
+        """« En ce moment » : ce qui passe maintenant sur toutes les radios non masquées, avec le type d'émission."""
+        from .themes import station_themes, theme_of
+        out = []
+        for r in db.q("SELECT * FROM stations WHERE COALESCE(hidden,0)=0 ORDER BY favorite DESC, position, name COLLATE NOCASE"):
+            st = enrich(r)
+            on = st.get("on_air")
+            if not on and not st.get("favorite"):
+                continue  # radio sans grille et hors favoris : rien à montrer
+            sth = station_themes(st.get("tags"), st.get("name"))
+            st["theme"] = theme_of(on["title"], on.get("subtitle"), sth) if on else (sth[0] if sth else None)
+            if on and on.get("description") and not st["theme"]:
+                st["theme"] = theme_of(on["description"], None, sth)
+            out.append(st)
+        return out
 
     @app.post("/api/stations")
     def add_station(st: dict = Body(...)):
@@ -1258,6 +1276,76 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     def admin_guide_log(request: Request):
         require_admin(request)
         return db.get("guide_log", [])
+
+    @app.get("/api/admin/sitegrids")
+    def admin_sitegrids(request: Request):
+        """Grilles lues sur les sites des radios : page trouvée, découpage, dernière réussite."""
+        require_admin(request)
+        out = []
+        for st in db.q("SELECT id, name, homepage, favorite, guide_provider FROM stations WHERE COALESCE(hidden,0)=0 "
+                       "ORDER BY favorite DESC, name COLLATE NOCASE"):
+            cfg = db.get(f"autogrid:{st['id']}") or {}
+            out.append({"id": st["id"], "name": st["name"], "homepage": st.get("homepage"), "favorite": bool(st.get("favorite")),
+                        "skip": st.get("guide_provider") in sources.SITE_FIRST_SKIP,
+                        "url": cfg.get("url"), "count": cfg.get("count"), "block": cfg.get("block"), "ok_at": cfg.get("ok_at"),
+                        "at": cfg.get("at"), "none_at": cfg.get("none_at"), "notes": cfg.get("notes") or []})
+        return out
+
+    @app.post("/api/admin/sitegrids/{sid}/retry")
+    def admin_sitegrid_retry(sid: str, request: Request):
+        """Oublie la page retenue et relance toute la recherche sur le site de la radio."""
+        require_admin(request)
+        st = station_or_404(sid)
+        from . import autogrid
+        autogrid.forget(db, sid)
+        threading.Thread(target=sources.refresh_guide_status, args=(db, st, core.settings()), daemon=True).start()
+        return {"ok": True}
+
+    clean_state = {"running": False, "done": [], "kept": [], "at": None}
+
+    @app.post("/api/admin/clean-streams")
+    def admin_clean_streams(request: Request):
+        """Essaie chaque flux marqué par une régie ou un agrégateur sans ses paramètres de pub ; garde la version
+        propre seulement si elle envoie du son. Ne touche ni à l'antenne ni aux flux déjà propres."""
+        require_admin(request)
+        if clean_state["running"]:
+            return clean_state
+
+        def run():
+            clean_state.update(running=True, done=[], kept=[], at=time.time())
+            try:
+                for st in db.q("SELECT * FROM stations"):
+                    lst = multisource.sources_of(st)
+                    changed = False
+                    for s in lst:
+                        nu = multisource.clean_url(s["url"])
+                        if nu == s["url"]:
+                            continue
+                        if sources.probe(nu) is None:
+                            clean_state["done"].append(f"{st['name']} : {nu}")
+                            if st.get("url") == s["url"]:
+                                db.x("UPDATE stations SET url=? WHERE id=?", (nu, st["id"]))
+                            s["url"] = nu
+                            changed = True
+                        else:
+                            clean_state["kept"].append(st["name"])
+                    if changed:
+                        db.x("UPDATE stations SET sources=? WHERE id=?", (multisource.dump(lst), st["id"]))
+            finally:
+                clean_state["running"] = False
+        threading.Thread(target=run, daemon=True).start()
+        time.sleep(0.1)
+        return clean_state
+
+    @app.get("/api/admin/clean-streams")
+    def admin_clean_streams_state(request: Request):
+        require_admin(request)
+        ads = []
+        for st in db.q("SELECT * FROM stations WHERE COALESCE(hidden,0)=0"):
+            for s in multisource.sources_of(st):
+                if s["ads"]:
+                    ads.append({"id": st["id"], "name": st["name"], "url": s["url"], "cleanable": multisource.clean_url(s["url"]) != s["url"]})
+        return {**clean_state, "ads": ads}
 
     def guard_scan():
         holder = core.tuners.key_holder()

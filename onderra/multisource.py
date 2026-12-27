@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import unicodedata
 
 # mots qui ne distinguent pas une radio d'une autre (ville du multiplex, qualité du flux…)
@@ -53,6 +54,34 @@ def label_of(src: dict) -> str:
     return "Internet · " + (" ".join(bits) + " · " if bits else "") + host
 
 
+# flux internet qui ajoutent leur propre publicité (régie AdsWizz/Triton, agrégateurs TuneIn/myTuner)
+AD_PARAMS = re.compile(r"^(aw_0_|aggregator$|origine$|origin$|playerid$|listenerid$|amsparams$|dist$|source$|ttag$|partnertok$|"
+                       r"awparams$|us_privacy$|gdpr|lsid$|cb$|tunein|mytuner)", re.I)
+AD_HOSTS = re.compile(r"adswizz|deliveryengine|tritondigital|spotxchange|radiotime\.com|tunein\.com|mytuner", re.I)
+AD_HINTS = re.compile(r"aw_0_|aggregator=|origine=tunein|origine=mytuner|origin=tunein|tuneinradio|radiotime", re.I)
+
+
+def ad_score(url: str, origin: str | None = None) -> int:
+    """0 : flux du diffuseur sans marque de pub ajoutée ; 2 : régie de pub ou agrégateur (pubs en plus)."""
+    if not url or kind_of(url) != "web":
+        return 0
+    host = urlparse(url).netloc
+    if AD_HOSTS.search(host) or AD_HINTS.search(url):
+        return 2
+    if origin and re.search(r"tunein|mytuner", origin, re.I):
+        return 1
+    return 0
+
+
+def clean_url(url: str) -> str:
+    """La même adresse sans les paramètres de régie (aw_0_…, origine=tunein, aggregator…)."""
+    if not url or "?" not in url or kind_of(url) != "web":
+        return url
+    u = urlparse(url)
+    q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if not AD_PARAMS.match(k)]
+    return urlunparse(u._replace(query=urlencode(q)))
+
+
 def sources_of(st: dict) -> list[dict]:
     try:
         lst = json.loads(st.get("sources") or "[]")
@@ -67,6 +96,7 @@ def sources_of(st: dict) -> list[dict]:
         s["kind"] = kind_of(s["url"])
         s["label"] = s.get("label") or label_of(s)
         s["active"] = s["url"] == st.get("url")
+        s["ads"] = ad_score(s["url"], s.get("origin")) >= 2
         out.append(s)
     return out
 
@@ -80,6 +110,10 @@ def add_source(db, sid: str, src: dict) -> bool:
     """Ajoute une source à une fiche ; False si elle y était déjà."""
     st = db.one("SELECT * FROM stations WHERE id=?", (sid,))
     lst = sources_of(st)
+    if any(s["url"] == src["url"] for s in lst):
+        return False
+    src = {**src, "url": clean_url(src["url"])} if src.get("clean", True) else src
+    src.pop("clean", None)
     if any(s["url"] == src["url"] for s in lst):
         return False
     lst.append(src)

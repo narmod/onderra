@@ -1,7 +1,7 @@
 """Thèmes simples des émissions et des radios (mots-clés, sans service externe)."""
 import re
 
-THEMES = ["Info", "Musique", "Culture", "Société", "Sport", "Humour", "Sciences", "Jeunesse"]
+THEMES = ["Info", "Sport", "Magazine", "Humour", "Musique", "Culture", "Société", "Sciences", "Jeunesse"]
 
 # radios : étiquettes radio-browser et noms connus
 _STATION = {
@@ -17,6 +17,7 @@ _STATION = {
 _SHOW = {
     "Info": r"\b(journal|infos?|matinale|flash|édition|edition|actualit|rédaction|redaction|politique|interview|invité|invite|débat|debat|décryptage|revue de presse|7/9|6/9|18/20|13h|19h)\b",
     "Musique": r"\b(musique|music|concert|live|playlist|mix|jazz|classique|chanson|album|hits?|dj|tube|session|songs?|rock|pop|électro|electro)\b",
+    "Magazine": r"\b(magazines?|mag|reportages?|enquêtes?|enquetes?|documentaires?|grand format|le club|émission spéciale|emission speciale|week-end|weekend|dossier)\b",
     "Culture": r"\b(livres?|littérature|cinéma|cinema|théâtre|theatre|arts?|musée|histoire|philosophie|philo|masque|plume|lecture|fiction|feuilleton|patrimoine)\b",
     "Sport": r"\b(sports?|foot|football|rugby|tennis|ligue|match|multiplex|cyclisme|tour de france|jo |olympi)\b",
     "Humour": r"\b(humou?r|rire|blagues?|chronique drôle|grosses têtes|grosses tetes|billet|sketch)\b",

@@ -333,12 +333,22 @@ class TunerManager:
         return got + [k for k in default if k not in got]
 
     @staticmethod
-    def pick(srcs: list[dict], order: list[str], prefer: str | None = None) -> str | None:
-        """Première source selon l'ordre des types ; à type égal, celle choisie dans la fiche."""
+    def pick(srcs: list[dict], order: list[str], prefer: str | None = None, clean_first: bool = False) -> str | None:
+        """Première source selon l'ordre des types ; à type égal, celle choisie dans la fiche.
+
+        clean_first : parmi les flux internet, ceux du diffuseur passent avant ceux qui ajoutent de la pub
+        (régie, TuneIn, myTuner), même si un flux à pub est celui de la fiche.
+        """
+        from .multisource import ad_score
         for k in order:
-            same = [s["url"] for s in srcs if s["kind"] == k]
-            if same:
-                return prefer if prefer in same else same[0]
+            same = [s for s in srcs if s["kind"] == k]
+            if not same:
+                continue
+            if clean_first and k == "web":
+                best = min(ad_score(s["url"], s.get("origin")) for s in same)
+                same = [s for s in same if ad_score(s["url"], s.get("origin")) == best]
+            urls = [s["url"] for s in same]
+            return prefer if prefer in urls else urls[0]
         return None
 
     def choose_sources(self, stations: dict, wanted: set, now: float) -> dict[str, str]:
@@ -368,7 +378,8 @@ class TunerManager:
             bad = {x: t for x, t in self.bad.get(sid, {}).items() if t > now}
             self.bad[sid] = bad
             ok = [x for x in srcs if x["url"] not in bad] or srcs
-            u = self.pick(ok, order, st["url"]) or st["url"]
+            clean = self.settings().get("prefer_clean_streams", True) and not fixed
+            u = self.pick(ok, order, st["url"], clean) or st["url"]
             fb = self.fallback.get(sid)
             if fb and fb[1] > now and any(x["url"] == fb[0] for x in srcs) and fb[0] not in bad:
                 u = fb[0]
@@ -380,7 +391,7 @@ class TunerManager:
                 # garde-fou : la source en panne est mise de côté 10 min et on essaie la suivante
                 # (autre flux internet, DAB+ ou FM), puis encore la suivante si elle tombe aussi
                 bad[u] = now + self.FALLBACK_SECONDS
-                alt = self.pick([x for x in srcs if x["url"] not in bad], order)
+                alt = self.pick([x for x in srcs if x["url"] not in bad], order, None, clean)
                 if alt:
                     log.warning("tuner %s : %s en panne, bascule sur %s", sid, u, alt)
                     self.notes[sid] = "flux en panne (" + (t.last_error or "?")[:80] + "), bascule " + \

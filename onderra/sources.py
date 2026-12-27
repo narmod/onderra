@@ -483,12 +483,42 @@ def _refresh_guide_status(db: DB, station: dict, settings: dict) -> int | str:
     return n
 
 
+SITE_FIRST_SKIP = ("radiofrance", "scraper", "spi")
+
+
+def site_grid(db: DB, station: dict, settings: dict) -> list[dict]:
+    """Grille lue sur le site de la radio (module autogrid), si la radio a un site et que c'est activé."""
+    if station.get("guide_provider") in SITE_FIRST_SKIP or not station.get("homepage"):
+        return []
+    if settings.get("site_grids") is False:
+        return []
+    from zoneinfo import ZoneInfo
+    from . import autogrid
+    notes: list[str] = []
+    try:
+        items = autogrid.fetch(db, station, ZoneInfo(settings.get("timezone") or "Europe/Paris"), log=notes.append)
+    except Exception as e:
+        items, notes = [], notes + [f"{e.__class__.__name__}: {e}"]
+    cfg = db.get(f"autogrid:{station['id']}") or {}
+    if items:
+        guide_log(db, station, "site", len(items), None, f"site de la radio : {cfg.get('url')}")
+    elif notes:
+        guide_log(db, station, "site", 0, notes[-1][:200], "recherche sur le site de la radio")
+    return items
+
+
 def refresh_guide(db: DB, station: dict, settings: dict, days: int = 2) -> int:
     prov, ref = station.get("guide_provider"), station.get("guide_ref")
     now = time.time()
     start = now - 6 * 3600
     end = now + days * 86400
-    if prov == "radiofrance" and settings.get("radiofrance_token") and ref:
+    site = site_grid(db, station, settings)
+    if site:
+        # le site de la radio d'abord : grille la plus juste, résumés et animateurs
+        items, prov = site, "site"
+        start = min(start, site[0]["start"])
+        end = max(end, max(i["end"] for i in site))
+    elif prov == "radiofrance" and settings.get("radiofrance_token") and ref:
         items = fetch_radiofrance(settings["radiofrance_token"], ref, start, end)
     elif prov == "radiofrance" and ref:
         # sans clé : la page « grille des programmes » du site radiofrance.fr

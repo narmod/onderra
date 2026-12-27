@@ -504,19 +504,27 @@ const P = {
     $(".p-track").textContent = live && track ? "♪ " + track : "";
     const pb = live ? srcBadge(this.buf) : "";
     if ($(".p-badge").innerHTML !== pb) $(".p-badge").innerHTML = pb;
-    $$("[data-act=showstart],[data-act=clip],[data-act=rec],[data-act=recalways],[data-act=share],[data-act=live],[data-act=stpage]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
-    const nsrc = live && c.station && c.station.sources ? c.station.sources.length : 0;
-    $("[data-act=source]").classList.toggle("hidden", nsrc < 2);
-    $("[data-act=speed]").classList.toggle("hidden", live);
     const isRec = !live && c.kind === "rec" && /^rec:\d+$/.test(c.key || "");
-    $("[data-act=admark]").classList.toggle("hidden", !isRec);
-    $("[data-act=admark]").textContent = isRec && this.adA != null && this.adKey === c.key ? `✂ Fin de la pub (début ${dur(this.adA)})` : "✂ Marquer une pub";
+    const fb = $("[data-act=source] span");
+    if (fb) fb.textContent = live && this.buf && this.buf.source ? srcKind(this.buf.source).replace(/^internet$/, "Internet") : "Flux";
+    $$("[data-act=recmenu],[data-act=share],[data-act=live],[data-act=source]", $("#player")).forEach((b) => b.classList.toggle("hidden", !live));
+    const am = $("[data-act=admark]");
+    am.classList.toggle("hidden", !isRec);
+    $("span", am).textContent = isRec && this.adA != null && this.adKey === c.key ? `Fin de la pub (début ${dur(this.adA)})` : "Marquer une pub";
+    $("[data-act=speed]").classList.toggle("hidden", live);
     $("[data-act=speed]").textContent = this.speed + "×";
-    $("[data-act=showstart]").classList.toggle("hidden", !live || !show || !this.buf?.first || show.start < this.buf.first - 5);
-    $("[data-act=sleep]").textContent = this.sleepAt ? `☾ ${Math.ceil((this.sleepAt - now()) / 60)} min` : "☾ Minuterie · réveil";
+    $("[data-act=sleep] span").textContent = this.sleepAt ? `${Math.ceil((this.sleepAt - now()) / 60)} min` : "Minuterie";
+    $("[data-act=sleep]").classList.toggle("on", !!this.sleepAt);
+    // horaires, animateurs et résumé de l'émission en cours
+    const hrs = live && show ? `${hm(show.start)} – ${hm(show.end)}${show.hosts ? " · avec " + show.hosts : ""}` : "";
+    if ($(".p-hours").textContent !== hrs) $(".p-hours").textContent = hrs;
+    const sum = live && show ? (show.description || show.subtitle || "") : "";
+    const ps = $(".p-sum");
+    if (ps.textContent !== sum) { ps.textContent = sum; ps.classList.toggle("open", false); }
     $(".live-btn").classList.toggle("on", live && this.liveOffset() <= 20);
     this.renderZap();
-    this.renderLineup(live ? w : null, show);
+    this.renderSides(live ? w : null, show);
+    this.loadDetails(live ? w : null, show);
     this.renderTimeline();
     updateStage();
     this.lockScreen(live, show, track, title, art);
@@ -562,28 +570,27 @@ const P = {
     const next = shows.find((x) => x.start >= nref - 60 && x !== on) || (st.next_show && st.next_show.start >= nref - 60 ? st.next_show : null);
     return { prev, on, next };
   },
-  renderLineup(w, on) {
-    const box = $("#lineup"); if (!box) return;
-    if (w == null) { if (this.lineHtml) { box.innerHTML = ""; this.lineHtml = ""; } return; }
-    const L = this.lineup(w, on);
+  // émission d'avant à gauche de l'image, celle d'après à droite
+  renderSides(w, on) {
+    const pv = $("#p-prev"), nx = $("#p-next"); if (!pv) return;
+    const L = w == null ? {} : this.lineup(w, on);
     const first = this.buf && this.buf.first;
-    const card = (it, label, kind) => {
+    const card = (it, kind) => {
       if (!it) return "";
-      const canReplay = kind === "prev" && first && it.start >= first - 60;
-      const act = canReplay ? `<button class="chip" data-lineplay="${it.start}">⤺ Réécouter</button>`
-        : kind === "next" ? `<button class="chip" data-linerec='${esc(JSON.stringify({ start: it.start, end: it.end, title: it.title }))}'>⏺ Enregistrer</button>`
-        : kind === "on" && first && it.start >= first - 60 ? `<button class="chip" data-lineplay="${it.start}">⤺ Depuis le début</button>` : "";
-      return `<article class="lu ${kind}">${it.image ? `<div class="lu-img" style="background-image:url('${esc(it.image)}')"></div>` : ""}
-        <div class="lu-txt"><div class="lu-k">${label} · ${hm(it.start)}–${hm(it.end)}</div>
-        <b>${esc(it.title)}</b>${it.subtitle ? `<p class="lu-sub">${esc(it.subtitle)}</p>` : ""}
-        ${it.hosts ? `<p class="lu-hosts">avec ${esc(it.hosts)}</p>` : ""}
-        ${it.description ? `<details><summary>${esc(it.description.slice(0, 110))}${it.description.length > 110 ? "…" : ""}</summary><p>${esc(it.description)}</p></details>` : ""}
-        ${act ? `<div class="row">${act}</div>` : ""}</div></article>`;
+      const replay = kind === "prev" && first && it.start >= first - 60;
+      const act = kind === "prev" ? (replay ? "⤺ Réécouter" : "") : "⏺ Enregistrer";
+      const data = kind === "prev" ? (replay ? `data-lineplay="${it.start}"` : "")
+        : `data-sideprog='${esc(JSON.stringify({ start: it.start, end: it.end, title: it.title, subtitle: it.subtitle || null, hosts: it.hosts || null, description: it.description || null, image: it.image || null }))}'`;
+      return `<button class="ps-card" ${data} ${data ? "" : "disabled"}>
+        ${it.image ? `<i style="background-image:url('${esc(it.image)}')"></i>` : ""}
+        <small>${kind === "prev" ? "Avant" : "Ensuite"} · ${hm(it.start)}–${hm(it.end)}</small>
+        <b>${esc(it.title)}</b>${it.hosts ? `<em>${esc(it.hosts)}</em>` : ""}${act ? `<span>${act}</span>` : ""}</button>`;
     };
-    const html = L.prev || L.on || L.next ? `<div class="zap-h">Au programme</div>${card(L.prev, "Avant", "prev")}${card(L.on, "En cours", "on")}${card(L.next, "Ensuite", "next")}` : "";
-    this.loadDetails(w, L.on);
-    if (html === this.lineHtml) return;
-    this.lineHtml = html; box.innerHTML = html;
+    const hp = card(L.prev, "prev"), hn = card(L.next, "next");
+    if (hp + "|" + hn === this.sideHtml) return;
+    this.sideHtml = hp + "|" + hn;
+    pv.innerHTML = hp; nx.innerHTML = hn;
+    $(".p-trio").classList.toggle("bare", !hp && !hn);
   },
   // « En savoir plus » : émission, présentateurs, invités, morceau (grille, page de l'émission, Wikipédia)
   loadDetails(w, on) {
@@ -607,14 +614,26 @@ const P = {
   },
   renderZap() {
     const z = this.zapList();
-    const html = z.map(([id, l]) => `<button class="zap" data-zap="${esc(id)}">${logo(l.station, "zl")}<span><b>${esc(l.station.name)}</b>
-      <small>quittée à ${hm(l.at)} · reprise à ${hm(l.wall)}</small></span></button>`).join("");
-    if (html === this.zapHtml) return;
-    this.zapHtml = html;
-    const box = $("#zap"); if (!box) return;
-    box.innerHTML = html ? `<div class="zap-h">Zapping — en mémoire ${S.settings.linger_minutes || 10} min</div><div class="zaps">${html}</div>` : "";
     $("#mini").dataset.zap = z.length ? z[0][0] : "";
     $(".mini-zap").classList.toggle("hidden", !z.length);
+    const box = $("#zapstrip"); if (!box) return;
+    const live = this.isLive();
+    const list = live ? zapStations() : [];
+    const key = live ? list.map((s) => s.id).join(",") + "|" + this.cur.id + "|" + z.map((x) => x[0]).join(",") : "";
+    if (key === this.zapHtml) return;
+    this.zapHtml = key;
+    box.innerHTML = list.length > 1 ? list.map((s) => `<button class="zs ${s.id === this.cur.id ? "on" : ""} ${this.left[s.id] ? "warm" : ""}" data-zapto="${esc(s.id)}" title="${esc(s.name)}${this.left[s.id] ? " · reprend où vous l'avez quittée" : ""}">${logo(s, "zl")}<small>${esc(s.name)}</small></button>`).join("") : "";
+    const on = $(".zs.on", box); if (on) on.scrollIntoView({ block: "nearest", inline: "center" });
+    const n = +(localStorage.getItem("zapHint") || 0);
+    $("#zap-hint").classList.toggle("hidden", !(live && list.length > 1 && n < 4));
+  },
+  // zapping : radio favorite suivante (+1) ou précédente (-1)
+  zapFav(d) {
+    if (!this.cur || !this.isLive()) return;
+    const list = zapStations(); if (list.length < 2) return;
+    const i = list.findIndex((s) => s.id === this.cur.id);
+    localStorage.setItem("zapHint", +(localStorage.getItem("zapHint") || 0) + 1);
+    this.playStation(list[(i + d + list.length) % list.length]);
   },
   renderTimeline() {
     const r = this.range(), span = Math.max(1, r.end - r.start);
@@ -741,10 +760,12 @@ async function sourcePicker(id) {
   sheet(`<h3>Changer de flux</h3>
     <div class="src-list"><div class="src ${r.auto ? "on" : ""}" data-pick="auto"><span class="k">Auto</span><span class="l">Automatique${r.auto ? " · choisi" : ""}<small>selon la priorité des flux (Administration)</small></span></div>
     ${r.sources.map((s) => `<div class="src ${!r.auto && s.active ? "on" : ""}" data-pick="${esc(s.url)}"><span class="k">${kk(s.kind)}</span>
-      <span class="l">${esc(s.label)}${live === s.url ? " · en écoute" : ""}<small>${esc(s.url)}${s.origin ? " · " + esc(s.origin) : ""}</small></span></div>`).join("")}</div>
+      <span class="l">${esc(s.label)}${live === s.url ? " · en écoute" : ""}${s.ads ? ' <span class="sbadge warn">pub ajoutée</span>' : ""}<small>${esc(s.url)}${s.origin ? " · " + esc(s.origin) : ""}</small></span></div>`).join("")}</div>
+    <div class="src" data-pick="__more"><span class="k">＋</span><span class="l">Chercher d'autres flux…<small>${r.sources.length < 2 ? "un seul flux connu pour cette radio : " : ""}annuaire internet et clé radio (DAB+/FM)</small></span></div>
     <div class="hint">L'antenne (DAB+/FM) a moins de retard que les flux internet. La clé ne capte qu'un bouquet ou une fréquence à la fois : un enregistrement en cours garde la priorité.</div>`, null, (card) => {
     card.onclick = async (e) => {
       const b = e.target.closest("[data-pick]"); if (!b) return;
+      if (b.dataset.pick === "__more") { closeSheet(); await stationSettings(id); setTimeout(() => { const cd = $("#sheet .sheet-card"); if (cd) loadSources(cd, id, true); }, 250); return; }
       const body = b.dataset.pick === "auto" ? { auto: true } : { url: b.dataset.pick };
       try {
         const ns = await api(`stations/${encodeURIComponent(id)}/source`, { method: "PUT", body });
@@ -757,6 +778,7 @@ async function sourcePicker(id) {
 }
 
 // ------------------------------------------------------------------ lecteur : ouverture, actions
+function zapStations() { return (S.stations || []).filter((s) => s.favorite && !s.hidden); }
 function openPlayer() { renderStage(); $("#player").classList.add("open"); $("#player").setAttribute("aria-hidden", "false"); }
 function closePlayer() { $("#player").classList.remove("open"); $("#player").setAttribute("aria-hidden", "true"); }
 
@@ -777,6 +799,8 @@ async function playerAction(act) {
     audio().playbackRate = P.speed; P.render(); return;
   }
   if (act === "sleep") return sleepSheet();
+  if (act === "recmenu") return recMenu();
+  if (act === "more") return moreMenu();
   if (act === "share") return shareSheet();
   if (act === "admark") return adMark();
   if (act === "recalways") {
@@ -804,6 +828,32 @@ async function playerAction(act) {
       toast(`Enregistrement jusqu'à ${hm(end)}`);
     } catch (e) { toast(e.message); }
   }
+}
+
+// boutons regroupés du lecteur
+function menuSheet(title, rows) {
+  sheet(`<h3>${esc(title)}</h3><div class="mrows">${rows.filter(Boolean).map(([a, t, sub]) => `<button class="mrow" data-sheet-act="${a}"><b>${esc(t)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</button>`).join("")}</div>`,
+    (act) => { closeSheet(); playerAction(act); });
+}
+function recMenu() {
+  const c = P.cur; if (!c || !P.isLive()) return;
+  const w = P.wall(), s = P.onAir(now()), end = s && s.end > now() + 60 ? s.end : now() + 3600;
+  menuSheet("Enregistrer", [
+    ["rec", "La suite", s ? `${s.title}, jusqu'à ${hm(end)}` : `pendant 1 h, jusqu'à ${hm(end)}`],
+    s && ["recalways", "Cette émission à chaque fois", `${s.title} · choisir les jours et ce qu'on garde`],
+    ["clip", "Les 30 dernières minutes", `déjà dans le tampon, jusqu'à ${hm(w)}`],
+  ]);
+}
+function moreMenu() {
+  const c = P.cur; if (!c) return;
+  const live = P.isLive(), w = live ? P.wall() : 0, s = live ? P.onAir(w) : null;
+  const nsrc = live && c.station && c.station.sources ? c.station.sources.length : 0;
+  menuSheet("Plus", [
+    live && s && P.buf?.first && s.start >= P.buf.first - 5 && ["showstart", "Reprendre au début de l'émission", `${s.title}, depuis ${hm(s.start)}`],
+    ["cast", "Écouter sur…", "une enceinte de la maison"],
+    live && ["stpage", "Grille de la radio", c.title],
+    ["skins", "Habillage du lecteur", "skins et thème"],
+  ]);
 }
 
 // minuterie avec fondu, et réveils sur une enceinte
@@ -1144,7 +1194,24 @@ function earsBox(d) {
     ${radios ? `<h3 class="ears-h">Radios ouvertes sur le serveur <span class="muted">${d.radios.length}</span></h3><div class="list">${radios}</div>` : ""}
     ${me ? "" : ""}</section>`;
 }
-const HOME = { mode: localStorage.getItem("homeMode") || "cards", sort: localStorage.getItem("homeSort") || "mine" };
+const HOME = { mode: localStorage.getItem("homeMode") || "cards", sort: localStorage.getItem("homeSort") || "mine",
+  scope: localStorage.getItem("homeScope") || "fav", th: localStorage.getItem("homeTheme") || "", q: "", onair: null };
+// « Tout ce qui passe » : toutes les radios qui ont une grille, filtrées par type d'émission et recherche
+function onairHtml() {
+  const l = HOME.onair;
+  if (!l) return '<div class="spinner"></div>';
+  const q = HOME.q.toLowerCase();
+  const counts = {};
+  for (const st of l) if (st.theme) counts[st.theme] = (counts[st.theme] || 0) + 1;
+  const chips = `<div class="thchips"><button class="chip ${!HOME.th ? "on" : ""}" data-hth="">Tout <small>${l.length}</small></button>${THEMES.filter((k) => counts[k]).map((k) => `<button class="chip ${HOME.th === k ? "on" : ""}" data-hth="${k}">${k} <small>${counts[k]}</small></button>`).join("")}
+    <input class="thq" type="search" data-hq placeholder="Radio, émission, animateur…" value="${esc(HOME.q)}" aria-label="Chercher dans ce qui passe"></div>`;
+  const t = now();
+  const shown = l.filter((st) => (!HOME.th || st.theme === HOME.th) && (!q || [st.name, st.on_air && st.on_air.title, st.on_air && st.on_air.hosts, st.on_air && st.on_air.description].some((x) => x && x.toLowerCase().includes(q))))
+    .sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0) || (b.on_air ? b.on_air.start : 0) - (a.on_air ? a.on_air.start : 0) || a.name.localeCompare(b.name, "fr"));
+  const body = shown.length ? (HOME.mode === "cards" ? `<div class="nowgrid">${shown.map(nowCard).join("")}</div>` : `<div class="grid">${shown.map(stationCard).join("")}</div>`)
+    : `<div class="empty"><b>Rien en ce moment</b>${HOME.th ? `Aucune émission « ${esc(HOME.th)} » ne passe à ${hm(t)}.` : "Aucune radio ne correspond."}</div>`;
+  return chips + body;
+}
 const HOME_SORTS = { mine: "Mon ordre", live: "Émission en cours d'abord", recent: "Dernières écoutées", az: "De A à Z" };
 function sortHome(list) {
   const l = [...list];
@@ -1200,6 +1267,7 @@ views.listen = async (v) => {
     if (it.start > now() && it.start < now() + 12 * 3600 && (it.kind === "mine" || it.favorite)) upcoming.push({ ...it, station: g.station });
   }
   upcoming.sort((a, b) => a.start - b.start);
+  if (HOME.scope === "all") api("onair").then((l) => { HOME.onair = l; const g = $("[data-homegrid]", v); if (g && HOME.scope === "all") g.innerHTML = onairHtml(); }).catch(() => {});
   const grid = () => { const l = sortHome(stations); return HOME.mode === "cards" ? `<div class="nowgrid">${l.map(nowCard).join("")}</div>` : `<div class="grid">${l.map(stationCard).join("")}</div>`; };
   const heroG = guide.stations.find((g) => g.station.id === heroSt.id);
   const heroNext = heroG ? heroG.items.filter((it) => it.start >= now() - 60).slice(0, 4) : [];
@@ -1220,10 +1288,10 @@ views.listen = async (v) => {
     ${heroNext.length ? `<div class="hero-next"><div class="k">Ensuite sur ${esc(heroSt.name)}</div>${heroNext.map((it) => `<button class="hn" data-prog='${esc(JSON.stringify({ station: heroSt.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, hosts: it.hosts || null, description: it.description || null, image: it.image || null, show_id: it.show_id || null }))}'>
       <span class="t">${hm(it.start)}</span><span class="n">${esc(it.title)}${it.record ? ' <span class="recdot sm"></span>' : ""}</span></button>`).join("")}
       <a class="link" href="#/station/${encodeURIComponent(heroSt.id)}">Toute la grille ›</a></div>` : ""}</div>
-    <section class="section"><div class="section-head"><h2>En ce moment</h2>
-      <div class="row" style="gap:10px"><select class="homesort" data-homesort aria-label="Ordre des radios">${Object.entries(HOME_SORTS).map(([k, l]) => `<option value="${k}" ${HOME.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select><div class="seg small-seg"><button class="${HOME.mode === "cards" ? "on" : ""}" data-homemode="cards" aria-label="Grandes cartes">▦</button><button class="${HOME.mode === "list" ? "on" : ""}" data-homemode="list" aria-label="Petites cartes">▤</button></div>
+    <section class="section"><div class="section-head"><div class="seg scope-seg"><button class="${HOME.scope === "fav" ? "on" : ""}" data-hscope="fav">Mes favoris</button><button class="${HOME.scope === "all" ? "on" : ""}" data-hscope="all">Tout ce qui passe</button></div>
+      <div class="row" style="gap:10px"><select class="homesort ${HOME.scope === "all" ? "hidden" : ""}" data-homesort aria-label="Ordre des radios">${Object.entries(HOME_SORTS).map(([k, l]) => `<option value="${k}" ${HOME.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select><div class="seg small-seg"><button class="${HOME.mode === "cards" ? "on" : ""}" data-homemode="cards" aria-label="Grandes cartes">▦</button><button class="${HOME.mode === "list" ? "on" : ""}" data-homemode="list" aria-label="Petites cartes">▤</button></div>
       <a class="link" href="#/explore">+ Ajouter</a></div></div>
-      <div data-homegrid>${grid()}</div>
+      <div data-homegrid>${HOME.scope === "all" ? onairHtml() : grid()}</div>
       ${hidden.length ? `<p class="muted hid-note">${hidden.length} radio${hidden.length > 1 ? "s" : ""} masquée${hidden.length > 1 ? "s" : ""} : ${hidden.map((s) => `<button class="link" data-stsettings="${esc(s.id)}">${esc(s.name)}</button>`).join(", ")}</p>` : ""}</section>
     </div><aside class="hside"><div data-ears>${earsBox(lis)}</div>
     ${resume.length ? `<section class="section"><div class="section-head"><h2>Reprendre l'écoute</h2><span class="muted small">sur tous vos appareils</span></div>
@@ -1241,14 +1309,16 @@ views.listen = async (v) => {
       const ls = await api("listen").catch(() => null);
       if (ls) { LISTEN.data = ls; const e = $("[data-ears]", v); if (e) e.innerHTML = earsBox(ls); }
       if (rs) { const box = $("[data-recstrip]", v); if (box) box.innerHTML = recStrip(rs); }
-      const g = $("[data-homegrid]", v); if (g) g.innerHTML = grid();
+      if (HOME.scope === "all") HOME.onair = await api("onair").catch(() => HOME.onair);
+      const g = $("[data-homegrid]", v);
+      if (g && !(HOME.scope === "all" && document.activeElement && document.activeElement.matches("[data-hq]"))) g.innerHTML = HOME.scope === "all" ? onairHtml() : grid();
     } catch (_) {}
   }, 30000);
 };
 
 // ---- grilles
 // ---- grille : vues jour / semaine / mois, filtres radios, thèmes, statut, recherche
-const THEMES = ["Info", "Musique", "Culture", "Société", "Sport", "Humour", "Sciences", "Jeunesse"];
+const THEMES = ["Info", "Sport", "Magazine", "Humour", "Musique", "Culture", "Société", "Sciences", "Jeunesse"];
 const GF = Object.assign({ view: "day", date: null, stations: [], themes: [], status: "all", sort: "station", q: "" },
   JSON.parse(localStorage.getItem("guideF") || "{}"));
 GF.date = null; // on revient toujours sur aujourd'hui
@@ -1760,9 +1830,9 @@ function guideRow(g) {
 views.admin = async (v, focus) => {
   const status = await api("admin/status");
   if (!status.ok) { try { await adminLogin(); } catch (e) { v.innerHTML = `<div class="empty"><b>Administration</b>Mot de passe demandé.<div style="margin-top:12px"><a class="btn small" href="#/admin">Réessayer</a></div></div>`; return; } }
-  const [data, dups, glog, keyFav, sets, rst] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => []),
+  const [data, dups, glog, keyFav, sets, rst, sgr, cln] = await Promise.all([api("admin/guides"), api("stations-duplicates").catch(() => []), api("admin/guide-log").catch(() => []),
     api("radio/key-favorites").catch(() => []), api("state").then((x) => x.settings || {}).catch(() => ({})),
-    api("admin/reset").catch(() => ({ default_favorites: [], log: [], can_undo: false }))]);
+    api("admin/reset").catch(() => ({ default_favorites: [], log: [], can_undo: false })), api("admin/sitegrids").catch(() => []), api("admin/clean-streams").catch(() => ({ ads: [] }))]);
   const unnamed = await api("radio/unnamed").catch(() => []);
   S.admin = data;
   const KN = { dab: "DAB+", fm: "FM", web: "internet" };
@@ -1773,7 +1843,12 @@ views.admin = async (v, focus) => {
   const prioHtml = `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Priorité des flux</h3><button class="btn small" data-prio-save>Enregistrer</button></div>
     <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Pour les radios réglées sur « Automatique » (fiche ⋯ › Sources) : quel flux essayer d'abord, puis ensuite. Si un flux tombe en panne, Onderra passe au suivant. La clé ne capte qu'un bouquet DAB+ ou une fréquence FM à la fois : un enregistrement garde toujours la priorité sur la clé.</p>
     <div class="adm-list">${Object.keys(PUSE).map((use) => `<div class="adm-row"><div class="adm-main"><b>${PUSE[use]}</b></div>
-      <div class="adm-act" style="gap:6px">${[0, 1, 2].map((i) => (i ? "› " : "") + prioSel(use, i)).join(" ")}</div></div>`).join("")}</div></section>`;
+      <div class="adm-act" style="gap:6px">${[0, 1, 2].map((i) => (i ? "› " : "") + prioSel(use, i)).join(" ")}</div></div>`).join("")}</div>
+    <label class="switch" style="margin-top:10px"><span><b>Flux sans publicité ajoutée d'abord</b><br><small class="muted">Parmi les flux internet d'une radio, celui du diffuseur passe avant ceux de TuneIn, myTuner ou d'une régie publicitaire, qui ajoutent leurs propres pubs. Une source fixée à la main dans la fiche reste prioritaire.</small></span>
+      <input type="checkbox" data-cleanpref ${sets.prefer_clean_streams === false ? "" : "checked"}></label>
+    ${cln.ads && cln.ads.length ? `<div class="adm-box" style="margin-top:10px;font-size:14px"><b>${cln.ads.length} flux avec pub ajoutée</b> : ${[...new Set(cln.ads.map((x) => x.name))].map(esc).join(", ")}.
+      ${cln.ads.some((x) => x.cleanable) ? `<br>Onderra peut essayer leur adresse sans les paramètres de pub, et ne garder la version propre que si elle marche. <button class="btn small" data-cleanrun>Nettoyer ces adresses</button>` : ""}
+      ${cln.at ? `<br><span class="muted">Dernier nettoyage ${esc(ago(cln.at))} : ${cln.done.length} adresse(s) nettoyée(s)${cln.kept.length ? `, gardées telles quelles : ${cln.kept.map(esc).join(", ")}` : ""}.</span>` : ""}</div>` : ""}</section>`;
   const RST = {
     settings: ["Paramètres par défaut", "Remet la priorité des flux, le tampon, la qualité, le sport par l'antenne… comme à l'installation. Gardés : jetons et clés collés, adresses Home Assistant, habillage, mot de passe."],
     favorites: ["Favoris par défaut", `Remet en favori : ${rst.default_favorites.map((x) => esc(x.name)).join(", ") || "aucune radio"}. Les autres radios quittent les favoris (elles restent dans Explorer).`],
@@ -1797,6 +1872,7 @@ views.admin = async (v, focus) => {
     <div class="adm-list">${data.stations.map(guideRow).join("") || '<div class="empty">Aucune radio favorite.</div>'}</div></section>
     ${dupHtml}
     ${prioHtml}
+    ${siteGridsHtml(sgr)}
     ${guideLogHtml(glog)}
     <section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Clé radio (DAB+ et FM)</h3>
       <div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small" data-scanall>Tout scanner</button><button class="btn ghost small" data-dabscan>Chercher en DAB+</button><button class="btn ghost small" data-fmscan>Chercher en FM</button><button class="btn ghost small" data-linkdir>Relier à l'annuaire</button></div></div>
@@ -1887,6 +1963,15 @@ views.admin = async (v, focus) => {
       try { await api("radio/link-directory", { method: "POST" }); } catch (err) { toast(err.message); }
       b.disabled = false; return linkDirPanel(v);
     }
+    if (t.matches && t.matches("[data-cleanpref]")) {
+      api("settings", { method: "PUT", body: { prefer_clean_streams: t.checked } }).then(() => toast(t.checked ? "Flux sans pub ajoutée d'abord" : "Ordre des flux de la fiche")).catch((err) => toast(err.message));
+      return;
+    }
+    if ((b = t.closest("[data-cleanrun]"))) {
+      b.disabled = true;
+      try { await api("admin/clean-streams", { method: "POST" }); toast("Nettoyage lancé : chaque adresse est testée avant d'être gardée"); setTimeout(route, 15000); } catch (err) { toast(err.message); b.disabled = false; }
+      return;
+    }
     if ((b = t.closest("[data-prio-save]"))) {
       const out = {};
       for (const use of Object.keys(PUSE)) {
@@ -1974,6 +2059,19 @@ async function linkDirPanel(v) {
     ${st.todo ? `<br><span class="muted">${st.todo} radio(s) de la clé sans flux internet.</span>` : ""}</div>`;
   else box.innerHTML = "";
   if (st.running) setTimeout(() => { if (document.body.contains(box)) linkDirPanel(v); }, 3000);
+}
+// grilles lues directement sur les sites des radios (module maison, sans service extérieur)
+function siteGridsHtml(list) {
+  const l = (list || []).filter((x) => x.homepage && !x.skip);
+  if (!l.length) return "";
+  const ok = l.filter((x) => x.url && x.count);
+  const row = (x) => `<div class="adm-row"><div class="adm-main"><b>${esc(x.name)}</b>
+    <small>${x.url && x.count ? `<span style="color:var(--accent)">${x.count} émissions</span> · <a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url.replace(/^https?:\/\//, ""))}</a>${x.block ? ` · bloc « ${esc(x.block)} »` : ""} · réussi ${esc(ago(x.ok_at || x.at))}`
+      : x.none_at ? `<span style="color:var(--accent2)">pas de grille trouvée sur ${esc((x.homepage || "").replace(/^https?:\/\//, ""))}</span> · ${esc(ago(x.none_at))} · autres sources utilisées` : "pas encore cherchée"}</small></div>
+    <button class="btn ghost small" data-sgretry="${esc(x.id)}">Relancer</button></div>`;
+  return `<section class="section"><div class="section-head"><h3 style="font:600 18px var(--serif)">Grilles des sites des radios</h3></div>
+    <p class="muted" style="font-size:14px;margin:-4px 2px 12px">Onderra lit lui-même la grille sur le site de chaque radio, sans réglage ni service extérieur : il trouve la page, repère les heures et les blocs qui se répètent, et complète les résumés avec la page de chaque émission. Si un site change, la recherche repart toute seule ; en attendant, TuneIn ou myTuner prennent le relais. ${ok.length}/${l.length} radios lues sur leur site.</p>
+    <details ${ok.length < l.length ? "" : ""}><summary class="link" style="cursor:pointer;margin-bottom:8px">Détail par radio</summary><div class="adm-list">${l.map(row).join("")}</div></details></section>`;
 }
 function guideLogHtml(log) {
   if (!log.length) return "";
@@ -2567,6 +2665,13 @@ function bind() {
     openPlayer();
   });
   $("#player").addEventListener("click", (e) => {
+    const sp = e.target.closest("[data-sideprog]");
+    if (sp) { progSheet({ station: P.cur.id, ...JSON.parse(sp.dataset.sideprog) }); return; }
+    const zt = e.target.closest("[data-zapto]");
+    if (zt) { if (zt.dataset.zapto !== P.cur?.id) { const st = S.stations.find((x) => x.id === zt.dataset.zapto); if (st) P.playStation(st); } return; }
+    if (e.target.closest(".p-badge .sbadge")) { playerAction("source"); return; }
+    const psum = e.target.closest(".p-sum");
+    if (psum) { psum.classList.toggle("open"); return; }
     const lp = e.target.closest("[data-lineplay]");
     if (lp) { P.seekWall(+lp.dataset.lineplay + 2); return; }
     const lr = e.target.closest("[data-linerec]");
@@ -2580,6 +2685,16 @@ function bind() {
     const b = e.target.closest("[data-sheet-act]"); if (b && sheetHandler) sheetHandler(b.dataset.sheetAct, $(".sheet-card"));
   });
   // glisser vers le bas pour fermer le lecteur
+  // zapping : glisser à gauche ou à droite sur l'image (doigt ou souris)
+  let sx = null, sy = 0;
+  const stg = $("#stage");
+  stg.addEventListener("pointerdown", (e) => { sx = e.clientX; sy = e.clientY; });
+  stg.addEventListener("pointerup", (e) => {
+    if (sx == null) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy; sx = null;
+    if (Math.abs(dx) > 60 && Math.abs(dy) < Math.abs(dx) * 0.6) P.zapFav(dx < 0 ? 1 : -1);
+  });
+  stg.addEventListener("pointercancel", () => { sx = null; });
   let y0 = null;
   $("#player").addEventListener("touchstart", (e) => { y0 = e.target.closest(".timeline") ? null : e.touches[0].clientY; }, { passive: true });
   $("#player").addEventListener("touchend", (e) => { if (y0 != null && e.changedTouches[0].clientY - y0 > 120 && $("#player").scrollTop <= 0) closePlayer(); y0 = null; });
@@ -2619,6 +2734,9 @@ function bind() {
       api(`recordings/${b.dataset.recstop}/stop`, { method: "POST" }).then(() => { toast("Enregistrement arrêté, le fichier se prépare"); route(); }).catch((e) => toast(e.message));
       return;
     }
+    if ((b = t.closest("[data-sgretry]"))) { b.disabled = true; api(`admin/sitegrids/${encodeURIComponent(b.dataset.sgretry)}/retry`, { method: "POST" }).then(() => toast("Recherche relancée sur le site de la radio")).catch((err) => toast(err.message)); return; }
+    if ((b = t.closest("[data-hscope]"))) { HOME.scope = b.dataset.hscope; localStorage.setItem("homeScope", HOME.scope); route(); return; }
+    if ((b = t.closest("[data-hth]"))) { HOME.th = b.dataset.hth; localStorage.setItem("homeTheme", HOME.th); const g = $("[data-homegrid]"); if (g) g.innerHTML = onairHtml(); return; }
     if ((b = t.closest("[data-homemode]"))) { HOME.mode = b.dataset.homemode; localStorage.setItem("homeMode", HOME.mode); route(); return; }
     if ((b = t.closest("[data-resume]"))) { const it = JSON.parse(b.dataset.resume); P.playFile(it); openPlayer(); return; }
     if ((b = t.closest("[data-play]"))) { const st = S.stations.find((s) => s.id === b.dataset.play); if (st) { if (P.cur?.id === st.id) { P.toggle(); openPlayer(); } else P.playStation(st, { open: true }); } return; }
@@ -2677,6 +2795,14 @@ function bind() {
     const c = FB[i.dataset.fq]; if (!c || !c.live) return;
     clearTimeout(fqT); fqT = setTimeout(() => { c.onQ(i.value.trim()); (c.refreshQ || c.refresh)(); }, 400);
   });
+  $("#view").addEventListener("input", (e) => {
+    const i = e.target.closest("[data-hq]"); if (!i) return;
+    HOME.q = i.value;
+    const g = $("[data-homegrid]"); if (!g) return;
+    const pos = i.selectionStart;
+    g.innerHTML = onairHtml();
+    const ni = $("[data-hq]", g); if (ni) { ni.focus(); try { ni.setSelectionRange(pos, pos); } catch (_) {} }
+  });
   $("#view").addEventListener("change", (e) => {
     const hs = e.target.closest("[data-homesort]");
     if (hs) { HOME.sort = hs.value; localStorage.setItem("homeSort", HOME.sort); route(); return; }
@@ -2724,13 +2850,7 @@ function bind() {
     ms.setActionHandler("pause", () => P.toggle());
     ms.setActionHandler("seekbackward", () => P.jump(-30));
     ms.setActionHandler("seekforward", () => P.jump(30));
-    const zap = (d) => {
-      if (!P.isLive() || !S.stations.length) return;
-      const list = S.stations.filter((s) => s.favorite && !s.hidden);
-      if (!list.length) return;
-      const i = list.findIndex((s) => s.id === P.cur.id);
-      P.playStation(list[(i + d + list.length) % list.length]);
-    };
+    const zap = (d) => P.zapFav(d);
     try { ms.setActionHandler("previoustrack", () => zap(-1)); ms.setActionHandler("nexttrack", () => zap(1)); } catch (_) {}
     try { ms.setActionHandler("seekto", (d) => { if (!P.isLive() && d.seekTime != null) audio().currentTime = d.seekTime; }); } catch (_) {}
   }
@@ -2741,6 +2861,7 @@ function bind() {
     if (e.code === "Space") { e.preventDefault(); P.toggle(); }
     if (e.key === "ArrowLeft") P.jump(-30);
     if (e.key === "ArrowRight") P.jump(30);
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && $("#player").classList.contains("open")) { e.preventDefault(); P.zapFav(e.key === "ArrowDown" ? 1 : -1); }
     if (e.key === "Escape") { closeSheet(); closePlayer(); }
   });
 }

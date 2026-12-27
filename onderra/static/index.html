@@ -60,10 +60,17 @@
       <div class="player-source"></div>
       <button class="icon-btn" data-act="skins" aria-label="Changer de skin"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5C21 6.3 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="14.5" cy="7" r="1.2"/></svg></button>
     </header>
-    <div class="stage" id="stage"></div>
+    <div class="p-trio">
+      <div class="p-side prev" id="p-prev"></div>
+      <div class="stage" id="stage"></div>
+      <div class="p-side next" id="p-next"></div>
+    </div>
+    <div class="zap-hint hidden" id="zap-hint">‹ glisser sur l'image pour changer de radio ›</div>
     <div class="player-meta">
       <div class="p-badge"></div>
       <h2 class="p-title"></h2>
+      <p class="p-hours"></p>
+      <p class="p-sum" title="Afficher tout le résumé"></p>
       <p class="p-sub"></p>
       <p class="p-track"></p>
     </div>
@@ -78,21 +85,16 @@
       <button class="ctl" data-act="fwd" aria-label="Avancer de 30 secondes"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/><text x="12" y="15.5" text-anchor="middle">30</text></svg></button>
       <button class="ctl small live-btn" data-act="live" aria-label="Revenir au direct">DIRECT</button>
     </div>
-    <div class="player-actions">
-      <button class="chip" data-act="showstart">⤺ Début de l'émission</button>
-      <button class="chip" data-act="clip">✂ Garder les 30 dernières min</button>
-      <button class="chip" data-act="rec">⏺ Enregistrer la suite</button>
-      <button class="chip" data-act="recalways">⏺ À chaque fois</button>
-      <button class="chip" data-act="share">↗ Partager un extrait</button>
-      <button class="chip hidden" data-act="admark">✂ Marquer une pub</button>
-      <button class="chip" data-act="sleep">☾ Minuterie · réveil</button>
-      <button class="chip hidden" data-act="source">🔀 Changer de flux</button>
-      <button class="chip" data-act="stpage">📅 Grille de la radio</button>
-      <button class="chip" data-act="cast">📡 Écouter sur…</button>
+    <div class="player-bar">
+      <button data-act="recmenu"><i>⏺</i><span>Enregistrer</span></button>
+      <button data-act="share"><i>✂</i><span>Extrait</span></button>
+      <button data-act="admark" class="hidden"><i>✂</i><span>Marquer une pub</span></button>
+      <button data-act="source"><i>⇄</i><span>Flux</span></button>
+      <button data-act="sleep"><i>☾</i><span>Minuterie</span></button>
+      <button data-act="more"><i>⋯</i><span>Plus</span></button>
     </div>
-    <div id="lineup"></div>
+    <div class="zapstrip" id="zapstrip"></div>
     <div id="nowinfo"></div>
-    <div id="zap"></div>
   </section>
 
   <div id="sheet" class="sheet" aria-hidden="true"><div class="sheet-card"></div></div>

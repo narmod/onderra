@@ -1,0 +1,123 @@
+"""Module autogrid : grilles lues sur des pages aux structures variées, sans réglage."""
+import datetime as dt
+from zoneinfo import ZoneInfo
+
+from onderra import autogrid
+
+TZ = ZoneInfo("Europe/Paris")
+TODAY = dt.date(2026, 12, 27)  # dimanche
+
+
+def hours(items):
+    return [dt.datetime.fromtimestamp(i["start"], TZ).strftime("%a %H:%M") for i in items]
+
+
+def test_nrj_time_datetime():
+    blocks = []
+    for d, day in (("Lundi", "2026-12-28"), ("Mardi", "2026-12-29")):
+        cards = "".join(f"""<section class="c-timeline-emission"><header><time datetime="{day}T{h:02d}:00:00">{h}h</time>
+          <time datetime="{day}T{h + 3:02d}:00:00">{h + 3}h</time></header><img src="/img/{h}.jpg" alt="">
+          <h3 class="c-timeline-emission__heading">Émission {h} {d}</h3><p class="c-timeline-emission__description">Sur Rire &amp; Chansons</p></section>"""
+                        for h in (6, 9, 12, 15, 18))
+        blocks.append(f'<div id="{d}" class="tab-content">{cards}</div>')
+    page = "<html><body><main>" + "".join(blocks) + "</main></body></html>"
+    items, info = autogrid.analyse(page, "https://www.rireetchansons.fr/grille-emissions", TZ, TODAY)
+    assert len(items) == 10
+    assert items[0]["title"] == "Émission 6 Lundi"
+    assert dt.datetime.fromtimestamp(items[0]["start"], TZ) == dt.datetime(2026, 12, 28, 6, 0, tzinfo=TZ)
+    assert items[0]["end"] - items[0]["start"] == 3 * 3600
+    assert items[0]["image"] == "https://www.rireetchansons.fr/img/6.jpg"
+
+
+def test_nova_data_attributes():
+    arts = "".join(f"""<article class="wg-program" data-wg-day="{d}" data-start="{a}" data-end="{b}">
+      <span class="wg-time">{a} - {b}</span><img class="wg-cover" src="https://n.fr/{t}.jpg" alt="{t}"><div class="wg-copy"><h3>{t}</h3><p>Avec Jean Test</p></div></article>"""
+                   for d in (1, 2) for a, b, t in (("00:00", "04:00", "Nuit"), ("04:00", "07:00", "Réveil"), ("07:00", "10:00", "Matin"), ("10:00", "00:00", "Journée")))
+    items, _ = autogrid.analyse(f"<html><body>{arts}</body></html>", "https://www.nova.fr/la-grille-nova", TZ, TODAY)
+    assert len(items) == 8
+    assert hours(items)[:3] == ["Mon 00:00", "Mon 04:00", "Mon 07:00"]
+    assert items[3]["end"] - items[3]["start"] == 14 * 3600 or items[3]["end"] == items[4]["start"]
+
+
+def test_rtl_cards_with_nested_chroniques_and_date_url():
+    def card(h, t, chron=""):
+        return f"""<div class="programme-card"><span class="programme-card__time">{h}</span><h2 class="programme-card__title">{t}</h2>
+          <p class="programme-card__hosts">avec Marie Dupont</p><p class="programme-card__description">Résumé de {t}.</p>
+          <a href="/programmes/{t.lower().replace(' ', '-')}">Voir</a>{chron}</div>"""
+    chron = "".join(f'<div class="programme-card__chronique"><span class="programme-card__chronique-time">{h}</span><b class="programme-card__chronique-title">Chronique {h}</b></div>'
+                    for h in ("06h15", "06h45", "07h20", "07h50", "08h10"))
+    page = "<body>" + card("04h00", "Les Matins de nuit") + card("06h00", "RTL Matin", chron) + card("09h30", "Ça peut vous arriver") \
+        + card("11h00", "Les Auditeurs ont la parole") + card("16h00", "Les Grosses Têtes") + card("18h00", "RTL Soir") + "</body>"
+    url = "https://www.rtl.fr/grille/27-12-2026"
+    items, info = autogrid.analyse(page, url, TZ, TODAY)
+    titles = [i["title"] for i in items]
+    assert titles == ["Les Matins de nuit", "RTL Matin", "Ça peut vous arriver", "Les Auditeurs ont la parole", "Les Grosses Têtes", "RTL Soir"]
+    assert items[1]["hosts"] == "Marie Dupont"
+    assert items[1]["description"] == "Résumé de RTL Matin."
+    assert items[1]["url"] == "https://www.rtl.fr/programmes/rtl-matin"
+    assert hours(items)[0] == "Sun 04:00"
+    assert autogrid.date_template(url, TODAY) == "https://www.rtl.fr/grille/{%d-%m-%Y}"
+
+
+def test_europe1_week_panels_and_ranges():
+    panels = ""
+    for d in ("lundi", "mardi", "mercredi"):
+        items = "".join(f"""<div class="item-programme"><div class="horaires-item-programme">{a} - {b}</div>
+          <div class="cover-item-programme"><img src="/i/{t}.jpg"></div><a href="/emissions/{t}"><div class="title-item-programme">{t} {d}</div></a>
+          <div class="author-item-programme">Jacques Test</div></div>""" for a, b, t in (("06h00", "09h00", "matin"), ("09h00", "11h00", "debat"), ("11h00", "13h00", "midi"), ("13h00", "16h00", "aprem")))
+        panels += f'<section id="panel-{d}" class="week-programme">{items}</section>'
+    items, _ = autogrid.analyse(f"<body>{panels}</body>", "https://www.europe1.fr/grille-des-programmes", TZ, TODAY)
+    assert len(items) == 12
+    assert items[0]["title"] == "matin lundi" and items[0]["hosts"] == "Jacques Test"
+    assert hours(items)[4] == "Tue 06:00"
+    assert items[0]["end"] - items[0]["start"] == 3 * 3600
+
+
+def test_sudradio_start_end_spans_rollover():
+    rows = "".join(f"""<div class="sud_planning_program"><div class="sud_planning_program_time"><span class="program-start">{a}</span><span class="program-end">{b}</span></div>
+      <h3 class="sud_planning_program_name"><a href="/emission/{t}">{t}</a></h3></div>"""
+                   for a, b, t in (("05H00", "07H00", "Aube"), ("07H00", "10H00", "Matin"), ("10H00", "12H00", "Midi"), ("20H00", "23H00", "Soir"), ("23H00", "01H00", "Nuit"), ("01H00", "05H00", "Fin")))
+    items, _ = autogrid.analyse(f"<body>{rows}</body>", "https://www.sudradio.fr/programmes", TZ, TODAY)
+    assert [i["title"] for i in items] == ["Aube", "Matin", "Midi", "Soir", "Nuit", "Fin"]
+    assert hours(items)[-1] == "Mon 01:00"
+    assert items[4]["end"] - items[4]["start"] == 2 * 3600
+
+
+def test_columns_with_day_headings():
+    cols = ""
+    for i, d in enumerate(("Lundi 28", "Mardi 29")):
+        arts = "".join(f'<article class="grille_hours_content"><div class="grille_date">{h}:00</div><div class="grille_picture"><img src="/p.jpg" alt="Show {h}"></div></article>'
+                       for h in (0, 6, 9, 12, 15))
+        cols += f'<section class="grille_column"><h2>{d}</h2>{arts}</section>'
+    items, _ = autogrid.analyse(f"<body>{cols}</body>", "https://rmc.bfmtv.com/grille-radio/", TZ, TODAY)
+    assert len(items) == 10
+    assert items[0]["title"] == "Show 0"
+    assert hours(items)[5] == "Tue 00:00"
+
+
+def test_no_grid_on_ordinary_page():
+    page = "<body><article><h1>Actu</h1><p>Publié à 10h30</p></article><footer>© 2026</footer></body>"
+    items, _ = autogrid.analyse(page, "https://exemple.fr/", TZ, TODAY)
+    assert items == []
+
+
+def test_show_page_meta():
+    page = """<head><meta property="og:title" content="On refait le sport avec Isabelle Langé">
+      <meta property="og:description" content="Chaque dimanche, le service des sports revient sur l'actualité du week-end, avec ses invités.">
+      <meta property="og:image" content="https://img/x.jpg"></head>"""
+    got = autogrid.show_page(page)
+    assert got["hosts"] == "Isabelle Langé"
+    assert got["description"].startswith("Chaque dimanche")
+
+
+def test_ad_streams_detected_and_cleaned():
+    from onderra import multisource as m
+    from onderra.tuner import TunerManager
+    rmc = "https://audio.bfmtv.com/rmcradio_128.mp3?aw_0_1st.playerId=x&aggregator=tunein"
+    assert m.ad_score(rmc) == 2
+    assert m.clean_url(rmc) == "https://audio.bfmtv.com/rmcradio_128.mp3"
+    assert m.clean_url("https://x.fr/s.mp3?origine=tuneinradio&bitrate=128") == "https://x.fr/s.mp3?bitrate=128"
+    assert m.ad_score("https://icecast.radiofrance.fr/fip-hifi.aac") == 0
+    srcs = [{"url": rmc, "kind": "web"}, {"url": "https://direct.example.fr/live.mp3", "kind": "web"}, {"url": "dab://6A/0x1", "kind": "dab"}]
+    assert TunerManager.pick(srcs, ["web", "dab", "fm"], rmc, True) == "https://direct.example.fr/live.mp3"
+    assert TunerManager.pick(srcs, ["web", "dab", "fm"], rmc, False) == rmc
