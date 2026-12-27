@@ -182,3 +182,27 @@ def test_durations_are_not_start_times():
     page = "<body>" + "".join(f'<div class="ep"><h3>Épisode {i}</h3><time class="duration" datetime="PT1H30M">1h30</time></div>' for i in range(6)) + "</body>"
     items, _ = autogrid.analyse(page, "https://www.rtl.fr/programmes/on-refait-le-sport", TZ, TODAY)
     assert items == []
+
+
+def test_nrj_header_is_not_a_subblock_and_night_after_evening():
+    secs = ""
+    for a, b, t, d in (("2026-12-28T10:15", "2026-12-28T12:00", "Sébastien Boché", "10h30 L'Appel trop con avec Martin"),
+                       ("2026-12-28T12:00", "2026-12-28T14:00", "100% Nouvelle Génération", "-"),
+                       ("2026-12-28T14:00", "2026-12-28T20:00", "L'après-midi", "Best of de 6h à 10h"),
+                       ("2026-12-28T20:00", "2026-12-28T00:00", "La soirée", "x"),
+                       ("2026-12-28T00:00", "2026-12-28T02:00", "La nuit", "y")):
+        secs += f"""<section class="c-timeline-emission"><header class="c-timeline-emission__header"><p class="a-heading-1"><time datetime="{a}:00">x</time> / <time datetime="{b}:00">y</time></p>
+          <figure class="thumbnail"><picture><img alt="Julien Loeki - 2026 - Grille"></picture></figure></header><div class="c-timeline-emission__body"><h3 class="a-heading-3 c-timeline-emission__heading">{t}</h3>
+          <p class="c-timeline-emission__description">{d}</p><ul class="c-timeline-emission__nav"><li><a href="/podcasts/x"> Écouter les Podcasts </a></li></ul></div></section>"""
+    items, info = autogrid.analyse(f'<body><div id="Lundi">{secs}</div></body>', "https://www.rireetchansons.fr/grille-emissions", TZ, TODAY)
+    titles = [i["title"] for i in items]
+    assert "Sébastien Boché" in titles and "100% Nouvelle Génération" in titles and "La soirée" in titles, (titles, info)
+    soir = next(i for i in items if i["title"] == "La soirée")
+    assert soir["end"] - soir["start"] == 4 * 3600
+
+
+def test_bem_modifiers_same_block():
+    cards = "".join(f'<div class="programme-card programme-card--{st}"><h2 class="programme-card__time">{a} - {b}</h2><h3 class="programme-card__title">Show {a}</h3></div>'
+                    for st, a, b in (("past", "04h30", "06h00"), ("past", "06h00", "09h30"), ("live", "09h30", "12h00"), ("next", "12h00", "13h00"), ("next", "13h00", "16h00")))
+    items, _ = autogrid.analyse(f"<body>{cards}</body>", "https://www.rtl.fr/grille/27-12-2026", TZ, TODAY)
+    assert len(items) == 5

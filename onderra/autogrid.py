@@ -289,7 +289,7 @@ STATEFUL = re.compile(r"^(is-|has-|js-|active|current|selected|open|show|hidden|
 
 
 def sig(n: Node) -> tuple:
-    cls = [c for c in n.cls() if not STATEFUL.match(c) and not re.search(r"\d{2,}", c)]
+    cls = [c for c in n.cls() if not STATEFUL.match(c) and not re.search(r"\d{2,}", c) and "--" not in c]
     return (n.tag, tuple(sorted(cls)[:3]))
 
 
@@ -421,6 +421,10 @@ def fields(block: Node, base: str, inner_blocks: list[Node]) -> dict:
             hosts = m.group(1)
             title = title[:m.start()].strip()
     hosts = re.sub(r"^(?:avec|par)\s+", "", hosts, flags=re.I)[:120]
+    if hosts and title and (title.lower() in hosts.lower() or hosts.lower() in title.lower()):
+        hosts = ""
+    if desc and re.fullmatch(r"(?i)\s*(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)?\s*\d{1,2}\s+\w+\s+\d{4}\s*|\s*[-–]\s*", desc):
+        desc = ""
     link = None
     for n in [block, *nodes]:
         h = n.attrs.get("href") if n.tag == "a" else None
@@ -509,14 +513,20 @@ def build(blocks: list[Node], anchors: list[Anchor], others: list[Node], base: s
         if id(b) in pos:
             first = pos[id(b)]
         else:
-            inner = {id(x) for x in others if x is not b and b.contains(x)}
+            inside = [x for x in others if x is not b and b.contains(x)]
+            per_sig: dict[tuple, int] = {}
+            for x in inside:
+                per_sig[sig(x)] = per_sig.get(sig(x), 0) + 1
+            inner = {id(x) for x in inside if per_sig[sig(x)] >= 2}
+            mine = []
             for n in b.iter():
                 if id(n) in pos:
-                    # heure qui appartient à un sous-bloc (chronique) : pas celle de l'émission
+                    # heure qui appartient à un sous-bloc répété (chronique) : pas celle de l'émission
                     if any(id(anc) in inner for anc in [n, *n.ancestors()] if anc is not b and b.contains(anc)):
                         continue
-                    first = pos[id(n)]
-                    break
+                    mine.append(pos[id(n)])
+            # une heure donnée par la machine (datetime, data-start) l'emporte sur une heure écrite dans un texte
+            first = next((a for a in mine if a.date), None) or (mine[0] if mine else None)
         if first:
             by_block.append((b, first))
     if len(by_block) < 3:
@@ -533,8 +543,11 @@ def build(blocks: list[Node], anchors: list[Anchor], others: list[Node], base: s
                 if cache_day[k]:
                     day = cache_day[k]
                     break
-        inner = [x for x in others if x is not b and b.contains(x)]
-        raw.append((day, a, b, fields(b, base, inner)))
+        inside = [x for x in others if x is not b and b.contains(x)]
+        cnt: dict[tuple, int] = {}
+        for x in inside:
+            cnt[sig(x)] = cnt.get(sig(x), 0) + 1
+        raw.append((day, a, b, fields(b, base, [x for x in inside if cnt[sig(x)] >= 2])))
     # jour inconnu : la date de la page ; dans un même groupe de jours, on passe au lendemain quand l'heure recule
     out = []
     group, off, last_min, rolls = object(), 0, -1, 0
