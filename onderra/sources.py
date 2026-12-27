@@ -488,7 +488,7 @@ SITE_FIRST_SKIP = ("radiofrance", "scraper", "spi")
 
 def site_grid(db: DB, station: dict, settings: dict) -> list[dict]:
     """Grille lue sur le site de la radio (module autogrid), si la radio a un site et que c'est activé."""
-    if station.get("guide_provider") in SITE_FIRST_SKIP or not station.get("homepage"):
+    if station.get("guide_provider") in SITE_FIRST_SKIP:
         return []
     if settings.get("site_grids") is False:
         return []
@@ -500,6 +500,11 @@ def site_grid(db: DB, station: dict, settings: dict) -> list[dict]:
     except Exception as e:
         items, notes = [], notes + [f"{e.__class__.__name__}: {e}"]
     cfg = db.get(f"autogrid:{station['id']}") or {}
+    now = time.time()
+    if items and not any(i["start"] <= now < i["end"] for i in items):
+        # la page du site ne couvre pas ce moment (onglet du jour absent…) : on garde l'autre source
+        notes.append("la grille du site ne couvre pas l'heure actuelle")
+        items = []
     if items:
         guide_log(db, station, "site", len(items), None, f"site de la radio : {cfg.get('url')}")
     elif notes:

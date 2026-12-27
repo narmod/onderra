@@ -100,7 +100,7 @@ class _Builder(HTMLParser):
                 self.skip += 1
             return
         a = {k: (v or "") for k, v in attrs}
-        if tag in ("button",) or "hidden" in a:
+        if tag == "button" or ("hidden" in a and re.search(r"progress|live|listen|player|badge|direct", a.get("class", ""), re.I)):
             # bouton « Écouter le direct », barre de progression cachée : rien d'utile pour la grille
             if tag not in VOID:
                 self.skip = 1
@@ -318,9 +318,10 @@ def candidates(root: Node, anchors: list[Anchor]) -> dict[tuple, list[Node]]:
 
 ROLE = {
     "title": re.compile(r"title|titre|name|nom|heading|emission|program(?:me)?-?name|show", re.I),
-    "hosts": re.compile(r"host|author|auteur|anim|presenta|speaker|chroniqueu|journalist|with|avec|people|person", re.I),
+    "hosts": re.compile(r"host|author|auteur|anim|present|speaker|chroniqueu|journalist|with|avec|people|person", re.I),
     "desc": re.compile(r"desc|resume|résumé|chapo|summary|excerpt|copy|teaser|subtitle|baseline|accroche|intro|text", re.I),
 }
+LIVE_WORDS = re.compile(r"^\s*(en direct|direct|live|en ce moment|à l'antenne|écouter.*)\s*$", re.I)
 HOSTS_IN_TITLE = re.compile(r"\s+(?:avec|présentée? par|par)\s+(.+)$", re.I)
 
 
@@ -358,13 +359,15 @@ def fields(block: Node, base: str, inner_blocks: list[Node]) -> dict:
                     return t
         return ""
 
-    title = ""
+    title, src = "", "heading"
     for n in nodes:  # vrais titres d'abord : h1-h6, role="heading"
         if n.tag in ("h1", "h2", "h3", "h4", "h5", "h6") or n.attrs.get("role") == "heading":
             t = n.text(skip)
-            if _real_title(t):
+            if _real_title(t) and not LIVE_WORDS.match(t):
                 title = t
                 break
+    if not title:
+        src = "other"
     if not title:
         title = role_text("title")
     if not title:
@@ -383,8 +386,8 @@ def fields(block: Node, base: str, inner_blocks: list[Node]) -> dict:
     for n in nodes:
         if n.tag == "img":
             alt = (n.attrs.get("alt") or "").strip()
-            if not title and alt:
-                title = alt
+            if not title and alt and not re.search(r"grille|banni[eè]re|visuel|logo|vignette|\b20\d\d\b", alt, re.I):
+                title, src = alt, "alt"
             src = n.attrs.get("data-src") or n.attrs.get("data-lazy-src") or n.attrs.get("src") or ""
             if not src or src.startswith("data:"):
                 ss = n.attrs.get("data-srcset") or n.attrs.get("srcset") or ""
@@ -401,7 +404,13 @@ def fields(block: Node, base: str, inner_blocks: list[Node]) -> dict:
         title = _clean_title(block.text(skip))[:90]
     title = _clean_title(_html.unescape(title))[:160]
     hosts = role_text("hosts")
-    desc = role_text("desc")
+    desc = ""
+    for n in nodes:
+        c = " ".join(n.cls()) + " " + (n.attrs.get("itemprop") or "")
+        if ROLE["desc"].search(c) and not ROLE["title"].search(c):
+            t = n.text(skip)
+            if len(t) >= 15 and t != title and (not desc or len(t) < len(desc)) and not t.startswith(title):
+                desc = t
     if desc == title:
         desc = ""
     if hosts == title:
@@ -423,7 +432,7 @@ def fields(block: Node, base: str, inner_blocks: list[Node]) -> dict:
             if anc.tag == "a" and anc.attrs.get("href"):
                 link = urljoin(base, anc.attrs["href"])
                 break
-    return {"title": title, "hosts": hosts or None, "description": desc[:600] or None, "image": img, "url": link}
+    return {"title": title, "hosts": hosts or None, "description": desc[:600] or None, "image": img, "url": link, "tsrc": src}
 
 
 # --------------------------------------------------------------------------- jours
@@ -528,7 +537,7 @@ def build(blocks: list[Node], anchors: list[Anchor], others: list[Node], base: s
         raw.append((day, a, b, fields(b, base, inner)))
     # jour inconnu : la date de la page ; dans un même groupe de jours, on passe au lendemain quand l'heure recule
     out = []
-    group, off, last_min = object(), 0, -1
+    group, off, last_min, rolls = object(), 0, -1, 0
     for day, a, b, f in raw:
         if not _real_title(f["title"]):
             continue
@@ -540,6 +549,7 @@ def build(blocks: list[Node], anchors: list[Anchor], others: list[Node], base: s
             group, off, last_min = key, 0, -1
         elif last_min >= 0 and mins + 120 < last_min and not a.date:
             off += 1
+            rolls += 1
         last_min = mins
         day = (day if day is not None else day0) + dt.timedelta(days=off)
         st = dt.datetime.combine(day, dt.time(0, 0), tz) + dt.timedelta(minutes=mins)
@@ -550,7 +560,11 @@ def build(blocks: list[Node], anchors: list[Anchor], others: list[Node], base: s
             if en <= st:
                 en += dt.timedelta(days=1)
         out.append({**f, "start": st.timestamp(), "end": en.timestamp() if en else None})
-    return finish(out)
+    res = finish(out)
+    if rolls > 3 and all(d is None for d, *_ in raw):
+        for it in res:
+            it["suspect"] = True  # une seule page sans jours qui « fait le tour » plusieurs fois : des durées, pas des heures
+    return res
 
 
 def finish(items: list[dict]) -> list[dict]:
@@ -575,6 +589,8 @@ def plausibility(items: list[dict]) -> float:
     """Heures de journée couvertes par des créneaux réalistes (5 min à 6 h)."""
     if len(items) < 3:
         return 0.0
+    if any(it.get("suspect") for it in items):
+        return 0.0
     score = 0.0
     titles = set()
     for it in items:
@@ -584,7 +600,8 @@ def plausibility(items: list[dict]) -> float:
         titles.add(it["title"].lower())
     if len(titles) < 2:
         return 0.0
-    return score * min(1.0, len(titles) / 3)
+    heading = sum(1 for it in items if it.get("tsrc") == "heading") / len(items)
+    return score * min(1.0, len(titles) / 3) * (0.6 + 0.4 * heading)
 
 
 def _titled(items: list[dict]) -> bool:
@@ -630,7 +647,7 @@ def analyse(page: str, url: str, tz: ZoneInfo, today: dt.date | None = None) -> 
                 continue
             results[s2] = (plausibility(items), items)
         for s2, (sc, items) in sorted(results.items(), key=lambda kv: -kv[1][0]):
-            if sc >= best_score * 0.6 and len(items) >= 3 and _titled(items):
+            if sc >= best_score * 0.5 and len(items) >= 3 and _titled(items):
                 best, best_score, best_sig = items, sc, s2
                 break
     info = {"anchors": len(anchors), "candidates": len(cands), "score": round(best_score, 1),
@@ -658,7 +675,18 @@ def _site_root(station: dict) -> str | None:
     if not hp.startswith("http"):
         return None
     u = urlparse(hp)
-    return f"{u.scheme}://{u.netloc}"
+    return f"https://{u.netloc}"
+
+
+def guess_sites(name: str) -> list[str]:
+    """Pas de site connu : www.<nom>.fr / .com (« RTL2 » → rtl2.fr, « Rire et Chansons » → rireetchansons.fr)."""
+    import unicodedata
+    n = unicodedata.normalize("NFKD", (name or "").lower()).encode("ascii", "ignore").decode()
+    n = re.sub(r"\b(hq|hd|radio|fm|dab\+?|officiel|national|nationale)\b", " ", n)
+    n = re.sub(r"[^a-z0-9]+", "", n.replace("&", "et"))
+    if len(n) < 3:
+        return []
+    return [f"https://www.{n}.fr", f"https://www.{n}.com"]
 
 
 def _same_site(a: str, b: str) -> bool:
@@ -669,20 +697,24 @@ def _same_site(a: str, b: str) -> bool:
 
 def discover(station: dict, tz: ZoneInfo, log=None) -> dict | None:
     """Cherche la page grille d'une radio à partir de son site. Retourne {url, tpl, count, score, block}."""
-    root = _site_root(station)
-    if not root:
+    roots = ([_site_root(station)] if _site_root(station) else []) + guess_sites(station.get("name"))
+    if not roots:
         return None
-    home = station.get("homepage")
     tried: set[str] = set()
     found = None
     with _client() as c:
         links: list[tuple[int, str]] = []
-        try:
-            page, final = _get(c, home)
-        except Exception as e:
-            page, final = None, home
-            if log:
-                log(f"site injoignable : {e.__class__.__name__}")
+        page, final = None, roots[0]
+        for home in roots:
+            try:
+                page, final = _get(c, home)
+            except Exception as e:
+                page = None
+                if log:
+                    log(f"{home} injoignable : {e.__class__.__name__}")
+            if page:
+                break
+        root = final
         if page:
             rt, _ = parse_html(page)
             for n in rt.iter():
@@ -691,9 +723,11 @@ def discover(station: dict, tz: ZoneInfo, log=None) -> dict | None:
                 href = urljoin(final, n.attrs["href"])
                 if not href.startswith("http") or not _same_site(href, final):
                     continue
-                blob = href + " " + n.text()
+                path = urlparse(href).path.strip("/")
+                blob = path + " " + n.text()
                 sc = sum(w for rx, w in LINK_WORDS if rx.search(blob))
                 if sc:
+                    sc += 3 if "/" not in path else 0  # « /grille » plutôt que « /programmes/une-emission »
                     links.append((sc, href.split("#")[0]))
         base = f"{urlparse(final).scheme}://{urlparse(final).netloc}" if page else root
         cands = [u for _, u in sorted(links, key=lambda x: -x[0])] + [base + p for p in COMMON_PATHS]
@@ -710,7 +744,8 @@ def discover(station: dict, tz: ZoneInfo, log=None) -> dict | None:
             items, info = analyse(pg, fin, tz)
             path = urlparse(fin).path.strip("/")
             # une page « grille »/« programmes » à la racine vaut plus qu'une page d'émission (/programmes/xxx)
-            bonus = 1.5 if re.fullmatch(r"(la-)?(grille|programmes?|programmation|planning)([-_][\w-]+)?(/[\d-]+)?", path, re.I) else 1.0
+            bonus = 2.0 if re.fullmatch(r"(la-)?grille([-_][\w-]+)?(/[\d-]+)?", path, re.I) else \
+                1.3 if re.fullmatch(r"(la-)?(programmes?|programmation|planning)([-_][\w-]+)?(/[\d-]+)?", path, re.I) else 1.0
             info["score"] = round(info.get("score", 0) * bonus, 1)
             if log:
                 log(f"{fin} : {len(items)} créneaux (score {info.get('score', 0)})")
@@ -747,6 +782,17 @@ def fetch_days(cfg: dict, tz: ZoneInfo, days: int = 3) -> tuple[list[dict], dict
     return finish(items), info
 
 
+def drop_generic(items: list[dict]) -> None:
+    """Un « résumé » identique pour plusieurs émissions différentes est le texte de la page, pas un résumé."""
+    seen: dict[str, set] = {}
+    for it in items:
+        if it.get("description"):
+            seen.setdefault(it["description"], set()).add(it["title"].lower())
+    for it in items:
+        if it.get("description") and len(seen.get(it["description"], ())) >= 3:
+            it["description"] = None
+
+
 def enrich(db, items: list[dict], budget: int = MAX_DETAIL_FETCH) -> None:
     """Résumé et animateurs manquants : balises meta de la page de l'émission (gardées 7 jours)."""
     need = {}
@@ -774,7 +820,7 @@ def enrich(db, items: list[dict], budget: int = MAX_DETAIL_FETCH) -> None:
                 if db:
                     db.set(key, got)
             for it in its:
-                if got.get("description") and not it.get("description"):
+                if got.get("description") and not it.get("description") and not GENERIC_DESC.match(got["description"]):
                     it["description"] = got["description"]
                 if got.get("hosts") and not it.get("hosts"):
                     it["hosts"] = got["hosts"]
@@ -785,7 +831,7 @@ def enrich(db, items: list[dict], budget: int = MAX_DETAIL_FETCH) -> None:
             c.close()
 
 
-GENERIC_DESC = re.compile(r"retrouvez|écoutez|ecoutez|replay|podcast|toutes les émissions|site officiel", re.I)
+GENERIC_DESC = re.compile(r"^\s*(retrouvez|écoutez|ecoutez|replay|podcast|toutes les émissions|site officiel|découvrez)", re.I)
 
 
 def show_page(page: str) -> dict:
@@ -793,7 +839,7 @@ def show_page(page: str) -> dict:
     desc = (metas.get("og:description") or metas.get("description") or metas.get("twitter:description") or "").strip()
     title = (metas.get("og:title") or "").strip()
     out = {}
-    if desc and len(desc) > 30 and not (len(desc) < 90 and GENERIC_DESC.search(desc)):
+    if desc and len(desc) > 30 and not GENERIC_DESC.match(desc):
         out["description"] = desc[:600]
     m = HOSTS_IN_TITLE.search(title)
     if m and len(m.group(1)) < 60:
@@ -819,6 +865,7 @@ def fetch(db, station: dict, tz: ZoneInfo, log=None) -> list[dict]:
         prev = cfg.get("count") or 0
         if items and len(items) >= max(MIN_ITEMS, prev * 0.4) and plausibility(items) >= MIN_SCORE:
             enrich(db, items)
+            drop_generic(items)
             db.set(key, {**cfg, "count": len(items), "ok_at": time.time(), "at": time.time(), "fails": 0,
                          "block": info.get("block") or cfg.get("block")})
             return items
@@ -838,6 +885,7 @@ def fetch(db, station: dict, tz: ZoneInfo, log=None) -> list[dict]:
         items = []
     if items and len(items) >= MIN_ITEMS and plausibility(items) >= MIN_SCORE:
         enrich(db, items)
+        drop_generic(items)
         cfg.update(count=len(items), ok_at=time.time())
     else:
         items = []
@@ -856,6 +904,15 @@ if __name__ == "__main__":  # python -m onderra.autogrid FICHIER.html URL
     tz = ZoneInfo("Europe/Paris")
     path, url = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "https://example.org/grille"
     page = open(path, encoding="utf-8", errors="replace").read()
+    if "--debug" in sys.argv:
+        root, _ = parse_html(page)
+        anchors = find_anchors(root)
+        cands = candidates(root, anchors)
+        allb = [n for v in cands.values() for n in v if _has_label(n)]
+        today = dt.datetime.now(tz).date()
+        for sg, bl in sorted(cands.items(), key=lambda kv: -len(kv[1])):
+            its = build(bl, anchors, [n for n in allb if sig(n) != sg], url, tz, page_date(url, today) or today, today)
+            print(f"{plausibility(its):6.1f} {len(bl):4d} blocs {len(its):4d} créneaux  {sg[0]}.{'.'.join(sg[1])}  {[i['title'][:25] for i in its[:3]]}")
     items, info = analyse(page, url, tz)
     print(info)
     for it in items[:400]:
