@@ -407,7 +407,7 @@ def fields(block: Node, base: str, inner_blocks: list[Node]) -> dict:
     desc = ""
     for n in nodes:
         c = " ".join(n.cls()) + " " + (n.attrs.get("itemprop") or "")
-        if ROLE["desc"].search(c) and not ROLE["title"].search(c):
+        if ROLE["desc"].search(c) and not re.search(r"title|titre|heading", c, re.I):
             t = n.text(skip)
             if len(t) >= 15 and t != title and (not desc or len(t) < len(desc)) and not t.startswith(title):
                 desc = t
