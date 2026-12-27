@@ -762,10 +762,12 @@ def discover(station: dict, tz: ZoneInfo, log=None) -> dict | None:
             info["score"] = round(info.get("score", 0) * bonus, 1)
             if log:
                 log(f"{fin} : {len(items)} créneaux (score {info.get('score', 0)})")
-            if len(items) >= MIN_ITEMS and (not found or info["score"] > found["score"]):
+            is_grid = bonus >= 2.0
+            better = not found or (is_grid, info["score"]) > (found.get("grid", False), found["score"])
+            if len(items) >= MIN_ITEMS and plausibility(items) >= MIN_SCORE and better:
                 today = dt.datetime.now(tz).date()
                 found = {"url": fin, "tpl": date_template(fin, page_date(fin, today) or today) if page_date(fin, today) else None,
-                         "count": len(items), "score": info["score"], "block": info.get("block")}
+                         "count": len(items), "score": info["score"], "block": info.get("block"), "grid": is_grid}
                 if info["score"] >= 60:
                     break  # une semaine bien remplie : inutile de chercher plus loin
     return found
