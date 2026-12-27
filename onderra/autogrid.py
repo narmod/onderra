@@ -768,8 +768,8 @@ def discover(station: dict, tz: ZoneInfo, log=None) -> dict | None:
                 today = dt.datetime.now(tz).date()
                 found = {"url": fin, "tpl": date_template(fin, page_date(fin, today) or today) if page_date(fin, today) else None,
                          "count": len(items), "score": info["score"], "block": info.get("block"), "grid": is_grid}
-                if info["score"] >= 60:
-                    break  # une semaine bien remplie : inutile de chercher plus loin
+                if is_grid or info["score"] >= 60:
+                    break  # la page grille du site, ou une semaine bien remplie : inutile de chercher plus loin
     return found
 
 
@@ -872,6 +872,13 @@ def fetch(db, station: dict, tz: ZoneInfo, log=None) -> list[dict]:
     notes = []
     lg = log or notes.append
     items: list[dict] = []
+    if cfg.get("url") and not cfg.get("grid") and time.time() - (cfg.get("found_at") or 0) > 86400:
+        # page retenue qui n'est pas une « grille » : on regarde une fois par jour si le site en a une
+        found = discover(station, tz, log=lg)
+        if found and found.get("grid"):
+            cfg = {**found, "at": time.time(), "found_at": time.time(), "fails": 0}
+        else:
+            cfg = {**cfg, "found_at": time.time()}
     if cfg.get("url"):
         try:
             items, info = fetch_days(cfg, tz)
