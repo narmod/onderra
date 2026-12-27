@@ -1,8 +1,11 @@
 """Module autogrid : grilles lues sur des pages aux structures variées, sans réglage."""
 import datetime as dt
+import sys
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from onderra import autogrid
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from onderra import autogrid  # noqa: E402
 
 TZ = ZoneInfo("Europe/Paris")
 TODAY = dt.date(2026, 12, 27)  # dimanche
