@@ -234,3 +234,128 @@ def summary(cuts: list[dict]) -> dict:
 
 def dumps(cuts: list[dict]) -> str:
     return json.dumps(cuts, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------- comparaison avec le podcast
+# Le podcast d'une émission, c'est l'émission sans les pubs ni les flashs. En suivant le podcast
+# morceau par morceau dans l'enregistrement, tout ce que l'enregistrement a en plus est à couper.
+# Ce que le podcast a en plus (ses propres pubs, son générique) est simplement ignoré.
+CHUNK_S = 10.0       # un morceau du podcast cherché dans l'enregistrement
+STEP_S = 5.0
+CHUNK_THR = 0.55     # ressemblance minimale d'un morceau
+EDGE_S = 2.0         # fenêtre courte pour trouver la limite exacte d'une coupure
+EDGE_THR = 0.45
+MAX_PODGAP_S = 12 * 60  # au-delà, ce n'est plus une page de pub (podcast découpé, heure manquante)
+
+
+def _corr(a: np.ndarray, b: np.ndarray) -> float:
+    if len(a) != len(b) or not len(a):
+        return -1.0
+    a = a - a.mean()
+    b = b - b.mean()
+    d = float(np.sqrt((a * a).sum() * (b * b).sum()))
+    return float((a * b).sum() / d) if d > 1e-9 else -1.0
+
+
+def align(FR: np.ndarray, FP: np.ndarray) -> list[tuple[float, float, float]]:
+    """Morceaux du podcast retrouvés dans l'enregistrement : (position podcast, position enregistrement, score), en secondes."""
+    L, step = int(CHUNK_S * FPS), int(STEP_S * FPS)
+    out: list[tuple[float, float, float]] = []
+    off = None  # décalage enregistrement - podcast, en trames
+    lost = 0
+    for p in range(0, len(FP) - L + 1, step):
+        T = FP[p:p + L]
+        if float(T.std()) < 0.05:
+            continue  # silence : rien à reconnaître
+        if off is None:
+            a, b = 0, len(FR)
+        else:  # on cherche un peu avant (petit écart) et loin après (une page de pub, voire plusieurs)
+            a = max(0, p + off - int(30 * FPS))
+            b = min(len(FR), p + off + L + int((MAX_BREAK_S * (1 + min(lost, 3))) * FPS))
+        c = match(FR[a:b], T)
+        if not len(c):
+            lost += 1
+            continue
+        i = int(np.argmax(c))
+        if c[i] >= CHUNK_THR:
+            r = a + i
+            if off is None or r - p >= off - int(30 * FPS):
+                off = r - p
+                out.append((p / FPS, r / FPS, round(float(c[i]), 3)))
+                lost = 0
+                continue
+        lost += 1
+    return out
+
+
+def _edge(FR: np.ndarray, FP: np.ndarray, r: int, off: int, direction: int, limit: int) -> int:
+    """Depuis la trame r de l'enregistrement (qui suit le podcast avec ce décalage), avance tant que ça ressemble encore."""
+    w = int(EDGE_S * FPS)
+    s = int(0.5 * FPS)
+    best = r
+    t = r
+    while abs(t - r) <= limit:
+        a = t if direction > 0 else t - w
+        pa = a - off
+        if a < 0 or a + w > len(FR) or pa < 0 or pa + w > len(FP):
+            break
+        if _corr(FR[a:a + w], FP[pa:pa + w]) < EDGE_THR:
+            break
+        best = t
+        t += direction * s
+    if best == r:
+        return r
+    return best + direction * (w - s)  # la dernière fenêtre ressemblante va jusqu'à best ± w
+
+
+def podcast_breaks(FR: np.ndarray, FPs: list[np.ndarray], min_cover: float = 0.5) -> tuple[list[dict], dict]:
+    """Coupures = passages de l'enregistrement absents de tous les podcasts du jour (un ou plusieurs épisodes)."""
+    L = int(CHUNK_S * FPS)
+    spans: list[tuple[int, int, int, int]] = []  # (début, fin) dans l'enregistrement, décalage, n° du podcast
+    pod_len = 0.0
+    matched = 0.0
+    for k, FP in enumerate(FPs):
+        pod_len += len(FP) / FPS
+        anchors = align(FR, FP)
+        matched += len(anchors) * STEP_S
+        for pp, rr, _ in anchors:
+            r = int(rr * FPS)
+            spans.append((r, r + L, r - int(pp * FPS), k))
+    info = {"podcast_s": round(pod_len), "matched_s": round(matched), "cover": round(matched / pod_len, 2) if pod_len else 0}
+    if not spans or matched < min_cover * min(pod_len, len(FR) / FPS):
+        info["why"] = "podcast trop différent de l'enregistrement"
+        return [], info
+    spans.sort()
+    cov: list[list[int]] = []
+    for a, b, off, k in spans:
+        if cov and a <= cov[-1][1]:
+            if b > cov[-1][1]:
+                cov[-1][1], cov[-1][2], cov[-1][3] = b, off, k
+        else:
+            cov.append([a, b, off, k, off, k])  # début, fin, décalage à la fin, podcast à la fin, décalage au début, podcast au début
+    cuts = []
+    min_gap = int(MIN_BREAK_S * FPS)
+    for left, right in zip(cov, cov[1:]):
+        if right[0] - left[1] < min_gap - L:  # un seul morceau raté : bruit, pas une pub
+            continue
+        s = _edge(FR, FPs[left[3]], left[1] - L, left[2], +1, 2 * L)
+        e = _edge(FR, FPs[right[5]], right[0] + L, right[4], -1, 2 * L)
+        if min_gap <= e - s <= MAX_PODGAP_S * FPS:  # plus long : une partie de l'émission absente du podcast, pas une pub
+            cuts.append({"start": round(s / FPS, 1), "end": round(e / FPS, 1), "source": "podcast", "on": True})
+    # avant le début et après la fin de l'émission (marges de l'enregistrement : fin de l'émission d'avant, flash…)
+    head = _edge(FR, FPs[cov[0][5]], cov[0][0] + L, cov[0][4], -1, 2 * L)
+    tail = _edge(FR, FPs[cov[-1][3]], cov[-1][1] - L, cov[-1][2], +1, 2 * L)
+    if min_gap <= head <= MAX_PODGAP_S * FPS:
+        cuts.insert(0, {"start": 0.0, "end": round(head / FPS, 1), "source": "podcast (avant l'émission)", "on": True})
+    if min_gap <= len(FR) - tail <= MAX_PODGAP_S * FPS:
+        cuts.append({"start": round(tail / FPS, 1), "end": round(len(FR) / FPS, 1), "source": "podcast (après l'émission)", "on": True})
+    info["cuts"] = len(cuts)
+    return cuts, info
+
+
+def learn_from(path: Path, cuts: list[dict], folder: Path, station_id: str, limit: int = 2) -> list[dict]:
+    """Les coupures trouvées grâce au podcast apprennent les jingles de la radio (pour les émissions sans podcast)."""
+    out = []
+    for c in [c for c in cuts if c.get("source") == "podcast" and 20 <= c["end"] - c["start"] <= MAX_BREAK_S][:limit]:
+        out += learn(path, c["start"], c["end"], folder, station_id)
+    return out

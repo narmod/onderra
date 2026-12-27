@@ -195,6 +195,9 @@ class App:
                         found = adcut.icy_breaks(ev, r["start"], r["end"])
                         tpls = self.db.q("SELECT * FROM ad_jingles WHERE station_id=?", (r["station_id"],))
                         found += adcut.jingle_breaks(src, tpls, self.ad_dir())
+                        pc = self.podcast_cuts(r, src)
+                        if pc:  # le podcast dit précisément ce qui manque : il remplace les autres indices
+                            found = pc
                         # une coupure retirée à la main reste retirée si on relance la recherche
                         off = [(c["start"], c["end"]) for c in old if not c.get("on")]
                         for c in found:
@@ -222,6 +225,80 @@ class App:
                     log.exception("coupe-pub %s", rid)
                     self.db.x("UPDATE recordings SET ads_state=? WHERE id=?", (f"error : {e}"[:200], rid))
             return self.db.one("SELECT * FROM recordings WHERE id=?", (rid,))
+
+    # le podcast de l'émission (même titre, même jour) sert de modèle : ce qu'il n'a pas, c'est de la pub
+    POD_STOP = {"le", "la", "les", "l", "de", "du", "des", "d", "et", "en", "a", "au", "aux", "avec", "sur", "the", "podcast", "emission", "integrale"}
+
+    @classmethod
+    def _words(cls, t: str) -> set[str]:
+        import unicodedata
+        t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
+        return {w for w in re.findall(r"[a-z0-9]+", t) if w not in cls.POD_STOP}
+
+    def podcast_episodes(self, r: dict) -> list[dict]:
+        """Épisodes de podcast qui sont sans doute cette émission, ce jour-là (les plus longs d'abord)."""
+        rw = self._words(r["title"])
+        if not rw:
+            return []
+        pods = [p for p in self.db.q("SELECT id, title FROM podcasts")
+                if (pw := self._words(p["title"])) and (rw <= pw or pw <= rw)]
+        out = []
+        for p in pods:
+            for e in self.db.q("SELECT * FROM episodes WHERE podcast_id=? AND published BETWEEN ? AND ?",
+                               (p["id"], r["start"] - 3 * 3600, r["end"] + 48 * 3600)):
+                if e["duration"] and e["duration"] < 8 * 60:
+                    continue  # extrait, bande-annonce
+                if e["duration"] and e["duration"] > (r["end"] - r["start"]) * 1.3 + 600:
+                    continue  # plus long que l'émission : pas le même contenu
+                out.append(dict(e))
+        out.sort(key=lambda e: (-(e["duration"] or 0), abs((e["published"] or 0) - r["end"])))
+        return out[:4]
+
+    def podcast_cuts(self, r: dict, src: Path) -> list[dict] | None:
+        from . import adcut
+        eps = self.podcast_episodes(r)
+        if not eps:
+            return None
+        files, fetched = [], []
+        for e in eps:
+            if e.get("dl") != "done" or not e.get("local_file") or not (self.poddl.root / e["local_file"]).exists():
+                self.poddl.download(e["podcast_id"], e["guid"])
+                fetched.append(e)
+                e = self.db.one("SELECT * FROM episodes WHERE podcast_id=? AND guid=?", (e["podcast_id"], e["guid"])) or e
+            if e.get("dl") == "done" and e.get("local_file"):
+                files.append(self.poddl.root / e["local_file"])
+        try:
+            if not files:
+                return None
+            FR = adcut.features(adcut.decode(src))
+            cuts, info = adcut.podcast_breaks(FR, [adcut.features(adcut.decode(f)) for f in files])
+            info["episodes"] = [e["title"] for e in eps]
+            self.db.set(f"podcut:{r['id']}", {"at": time.time(), **info})
+            if cuts and len(self.db.q("SELECT id FROM ad_jingles WHERE station_id=?", (r["station_id"],))) < 6:
+                for j in adcut.learn_from(src, cuts, self.ad_dir(), r["station_id"]):
+                    self.db.x("INSERT INTO ad_jingles(station_id,kind,file,offset,rec_id,created) VALUES(?,?,?,?,?,?)",
+                              (r["station_id"], j["kind"], j["file"], j["offset"], r["id"], time.time()))
+            return cuts or None
+        finally:
+            for e in fetched:  # téléchargé seulement pour la comparaison : on ne garde pas
+                pod = self.db.one("SELECT auto_dl FROM podcasts WHERE id=?", (e["podcast_id"],))
+                if not (pod and pod["auto_dl"]):
+                    self.poddl.remove(e["podcast_id"], e["guid"])
+
+    def podcast_pass(self) -> int:
+        """Les podcasts sortent souvent après l'émission : on repasse sur les enregistrements récents."""
+        n = 0
+        for r in self.db.q("SELECT * FROM recordings WHERE status='done' AND end>? AND end<? ORDER BY end DESC",
+                           (time.time() - 7 * 86400, time.time() - 1800)):
+            pc = self.db.get(f"podcut:{r['id']}")
+            if pc and (pc.get("cuts") or pc["at"] > r["end"] + 48 * 3600 or time.time() - pc["at"] < 6 * 3600):
+                continue  # déjà fait, ou réessai plus tard (le bon épisode n'était peut-être pas encore sorti)
+            if not (self.recorder.dir / (r["file_orig"] or r["file"] or "x")).exists():
+                continue
+            if self.podcast_episodes(r):
+                self.ad_process(r["id"], detect=True, cuts=json.loads(r["ads"]) if r["ads"] else [])
+                n += 1
+        return n
 
     def ad_cleanup(self) -> None:
         """Originaux effacés après quelques jours ; métadonnées des flux gardées 10 jours."""
@@ -322,6 +399,7 @@ class App:
 
     def _background(self) -> None:
         last_guide = last_pod = last_logo = last_health = last_sync = last_plex = 0.0
+        last_podcut = time.time() - 3000  # première comparaison 10 min après le démarrage
         last_backup_day = ""
         last_icy: dict[str, float] = {}
         last_try: dict[str, float] = {}
@@ -388,6 +466,17 @@ class App:
                         for p in self.db.q("SELECT id FROM podcasts"):
                             sources.refresh_podcast(self.db, p["id"])
                         self.poddl.auto()
+                if now - last_podcut > 3600 and self.settings().get("ad_cut", True) and not getattr(self, "_podcut_busy", False):
+                    last_podcut = now
+
+                    def _pc():
+                        self._podcut_busy = True
+                        try:
+                            with self._act("podcut", "Coupe-pub : comparaison avec les podcasts") as a:
+                                a.result = f"{self.podcast_pass()} enregistrement(s) comparé(s)"
+                        finally:
+                            self._podcut_busy = False
+                    threading.Thread(target=_pc, name="podcut", daemon=True).start()
                 if now - last_plex > 600 and (self.settings().get("plex_library") or self.db.get(plex.MANIFEST)):
                     last_plex = now
                     with self._act("plex", "Dossier pour Plex") as a:
@@ -1858,7 +1947,8 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         return {"cuts": cuts, "state": r["ads_state"], "summary": adcut.summary(cuts),
                 "editable": bool(r["file_orig"]) or not any(c.get("on") for c in cuts),
                 "jingles": db.q("SELECT id, kind, hits, created FROM ad_jingles WHERE station_id=? ORDER BY created", (r["station_id"],)),
-                "keep_days": core.settings().get("ad_keep_days", 7)}
+                "keep_days": core.settings().get("ad_keep_days", 7), "podcast": db.get(f"podcut:{rid}"),
+                "podcast_candidates": [e["title"] for e in core.podcast_episodes(r)]}
 
     def _ad_bg(fn, *args, **kw):
         threading.Thread(target=fn, args=args, kwargs=kw, daemon=True).start()

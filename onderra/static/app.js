@@ -943,7 +943,9 @@ async function adsSheet(rid) {
       <small>${esc(c.source)}${c.score ? ` · ressemblance ${Math.round(c.score * 100)} %` : ""}${c.on ? "" : " · remise"}</small></div>
       <div class="acts"><button data-sheet-act="hear:${i}" aria-label="Écouter ce passage">${ICON.play}</button>${d.editable ? `<button class="btn ghost small" data-sheet-act="tog:${i}">${c.on ? "Remettre" : "Couper"}</button>` : ""}</div></div>`).join("")}</div>` : ""}
     ${d.editable && cuts.some((c, i) => c.on !== d.cuts[i].on) ? `<div class="row" style="justify-content:flex-end;margin-bottom:12px"><button class="btn" data-sheet-act="apply">Appliquer</button></div>` : ""}
-    <div class="hint" style="margin-bottom:10px"><b>Apprendre une pub</b> : écoutez l'enregistrement et, dans le lecteur, touchez « ✂ Marquer une pub » au début de la page de pub, puis à la fin. Onderra coupe ce passage, retient les jingles qui l'encadrent et les cherche dans les enregistrements de la radio. Les marqueurs des régies (RMC, BFM…) sont lus tout seuls.</div>
+    ${d.podcast ? `<p class="muted small" style="margin:-2px 2px 10px">Comparé au podcast ${d.podcast.episodes && d.podcast.episodes.length ? `« ${esc(d.podcast.episodes[0])} »` : ""} : ${d.podcast.cuts ? `${d.podcast.cuts} passage${d.podcast.cuts > 1 ? "s" : ""} absent${d.podcast.cuts > 1 ? "s" : ""} du podcast` : esc(d.podcast.why || "rien de plus que le podcast")} (${Math.round((d.podcast.cover || 0) * 100)} % retrouvé).</p>`
+      : d.podcast_candidates && d.podcast_candidates.length ? `<p class="muted small" style="margin:-2px 2px 10px">Podcast du jour trouvé : la comparaison se fait dans l'heure.</p>` : ""}
+    <div class="hint" style="margin-bottom:10px"><b>Avec un podcast</b> : abonnez-vous au podcast de l'émission (onglet Podcasts). Onderra compare l'enregistrement à l'épisode du jour et coupe tout ce que le podcast n'a pas (pubs, flashs).<br><b>Apprendre une pub</b> : écoutez l'enregistrement et, dans le lecteur, touchez « ✂ Marquer une pub » au début de la page de pub, puis à la fin. Onderra coupe ce passage, retient les jingles qui l'encadrent et les cherche dans les enregistrements de la radio. Les marqueurs des régies (RMC, BFM…) sont lus tout seuls.</div>
     <div class="row" style="justify-content:space-between;gap:8px">
       <span class="muted small">${d.jingles.length ? `${d.jingles.length} jingle${d.jingles.length > 1 ? "s" : ""} appris pour cette radio · <button class="link" data-sheet-act="forget" style="color:var(--accent)">oublier</button>` : "Aucun jingle appris pour cette radio"}</span>
       <div class="row" style="gap:8px"><button class="btn ghost small" data-sheet-act="play">${ICON.play} Écouter</button>${d.editable ? '<button class="btn ghost small" data-sheet-act="detect">Relancer la recherche</button>' : ""}</div></div>`;
@@ -1092,7 +1094,7 @@ function route() {
   const target = SCROLL[key] || 0;
   const v = $("#view");
   v.dataset.view = name || "listen";
-  if (!same) { v.innerHTML = '<div class="spinner"></div>'; window.scrollTo(0, 0); }
+  if (!same) { v.innerHTML = '<div class="spinner"></div>'; window.scrollTo(0, 0); if ($("#sheet").classList.contains("open") && !S.loginReject) closeSheet(); }
   else v.style.minHeight = v.offsetHeight + "px"; // même page (filtre changé) : pas de saut
   const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin, search: views.search, poste: views.poste }[name] || views.listen;
   return fn(v, arg ? decodeURIComponent(arg) : undefined)
@@ -2384,7 +2386,53 @@ async function runSearch() {
 
 // ---- mes émissions (enregistrements + émissions préférées)
 let libTab = localStorage.getItem("libTab") || "done";
-const LIB = { q: "", station: "", order: "recent", state: "all" };
+const LIB = { q: "", station: "", order: "recent", state: "all", group: localStorage.getItem("libGroup") || "show", open: new Set() };
+// une ligne d'épisode : toucher = écouter, ⋯ = télécharger, coupe-pub, supprimer
+function recRow(r, withTitle) {
+  const pr = r.progress, pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
+  const dur = human(r.end - r.start - (r.ads_summary ? r.ads_summary.seconds : 0));
+  const ads = r.ads_summary && r.ads_summary.count ? `✂ ${r.ads_summary.count}` : r.ads_state === "en cours" ? "✂ …" : "";
+  const st = r.status === "failed" ? "⚠ " + (r.error || "échec") : r.error ? "⚠ " + r.error : "";
+  const when = `${dayLabel(r.start)} ${hm(r.start)}`;
+  return `<div class="item rrow ${pr && pr.done ? "heard" : !pr && r.status === "done" ? "fresh" : ""}"><button class="txt" style="text-align:left" ${r.status === "done" ? `data-recplay='${esc(JSON.stringify(recItem(r)))}'` : `data-recmenu="${r.id}"`}>
+    <b>${withTitle ? esc(r.title) : esc(when.charAt(0).toUpperCase() + when.slice(1))}</b>
+    <small>${withTitle ? `${esc(r.station_name || "")} · ${hm(r.start)} · ` : ""}${dur}${ads ? " · " + ads : ""}${pr && pr.done ? " · écouté" : pct ? ` · reste ${human(pr.duration - pr.position)}` : ""}${st ? ` · <span class="warn">${esc(st)}</span>` : ""}</small>
+    ${pct && !(pr && pr.done) ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</button>
+    <div class="acts">${r.status === "failed" ? `<button class="btn ghost small" data-recretry="${r.id}">Réessayer</button>` : ""}<button data-recmenu="${r.id}" aria-label="Plus d'actions">⋯</button></div></div>`;
+}
+function recByShow(list) {
+  const groups = new Map();
+  for (const r of list) { const k = `${r.station_id}|${(r.title || "").trim().toLowerCase()}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+  return `<div class="rgroups">${[...groups.entries()].map(([k, rs]) => {
+    const r0 = rs[0], st = S.stations.find((s) => s.id === r0.station_id) || { name: r0.station_name, art: r0.logo || r0.favicon };
+    const fresh = rs.filter((r) => r.status === "done" && !r.progress).length, open = LIB.open.has(k) || LIB.q;
+    const total = rs.reduce((a, r) => a + (r.end - r.start), 0);
+    return `<section class="rgroup ${open ? "open" : ""}"><button class="rg-head" data-rgroup="${esc(k)}">${logo(st, "thumb fit")}
+      <span class="rg-t"><b>${esc(r0.title)}</b><small>${esc(r0.station_name || "")} · ${rs.length > 1 ? `${rs.length} ép. · ` : ""}${dayLabel(r0.start)}${rs.length > 1 ? "" : " · " + human(total)}</small></span>
+      ${fresh ? `<span class="rg-new" title="Pas encore écoutés">${fresh}</span>` : ""}<span class="rg-chev">›</span></button>
+      ${open ? `<div class="list">${rs.map((r) => recRow(r, false)).join("")}</div>` : ""}</section>`;
+  }).join("")}</div>`;
+}
+function recByDate(list) {
+  const days = new Map();
+  for (const r of list) { const d = dayLabel(r.start); if (!days.has(d)) days.set(d, []); days.get(d).push(r); }
+  return [...days.entries()].map(([d, rs]) => `<h3 class="rday">${esc(d.charAt(0).toUpperCase() + d.slice(1))}</h3><div class="list">${rs.map((r) => recRow(r, true)).join("")}</div>`).join("");
+}
+function recMenuSheet(id) {
+  const r = S.recs && S.recs[id]; if (!r) return;
+  sheet(`<h3>${esc(r.title)}</h3><p class="muted" style="margin-top:-6px">${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)}–${hm(r.end)}${r.size ? " · " + bytes(r.size) : ""}${r.via ? " · " + viaBadges(r.via) : ""}</p>
+    ${r.error || r.status === "failed" ? `<p style="color:var(--accent2);font-size:14px">⚠ ${esc(r.error || "échec")}</p>` : ""}
+    <div class="mrows">${r.status === "done" ? `<button class="mrow" data-sheet-act="play"><b>▶ Écouter</b><small>${r.progress && !r.progress.done ? "reprendre là où vous en étiez" : "depuis le début"}</small></button>
+      <a class="mrow" href="api/recordings/${r.id}/audio" download><b>⤓ Télécharger</b><small>fichier audio${r.size ? ", " + bytes(r.size) : ""}</small></a>
+      <button class="mrow" data-sheet-act="ads"><b>✂ Coupe-pub</b><small>${r.ads_summary && r.ads_summary.count ? `${r.ads_summary.count} coupure(s), ${human(r.ads_summary.seconds)} retirées` : r.ads_state === "en cours" ? "analyse en cours" : "voir ou relancer l'analyse"}</small></button>` : ""}
+      ${r.status === "failed" ? `<button class="mrow" data-sheet-act="retry"><b>↻ Réessayer</b><small>reprendre ce qui reste dans le tampon</small></button>` : ""}
+      <button class="mrow danger" data-sheet-act="del"><b>🗑 Supprimer</b><small>touchez deux fois pour confirmer</small></button></div>`, async (act, el) => {
+    if (act === "play") { closeSheet(); P.playFile({ kind: "rec", ...recItem(r) }); openPlayer(); return; }
+    if (act === "ads") { closeSheet(); adsSheet(r.id); return; }
+    if (act === "retry") { closeSheet(); try { const x = await api(`recordings/${r.id}/retry`, { method: "POST" }); toast(x.status === "done" ? "Enregistrement récupéré" : `Toujours impossible : ${x.error || "échec"}`); } catch (e) { toast(e.message); } route(); return; }
+    if (act === "del") { const btn = $('[data-sheet-act="del"]'); if (!confirmDelete(btn)) return; await api("recordings/" + r.id, { method: "DELETE" }); closeSheet(); toast("Enregistrement supprimé"); route(); }
+  });
+}
 views.library = async (v) => {
   const [recs, shows, stations, storage] = await Promise.all([api("recordings"), api("shows"), api("stations?all=true"), api("storage").catch(() => null)]);
   S.stations = stations.filter((s) => s.favorite);
@@ -2401,10 +2449,11 @@ views.library = async (v) => {
     groups: libTab === "myradio" ? [] : [
       ...(stOpts.length > 1 || LIB.station ? [{ key: "station", label: "Radio", value: LIB.station, def: "", options: [["", "Toutes"], ...stOpts.map(([id, n]) => { const st = S.stations.find((s) => s.id === id); return [id, n, st ? `${logo(st, "cl")}${esc(n)}` : null]; })] }] : []),
       ...(libTab === "done" ? [{ key: "state", label: "État", value: LIB.state, def: "all", options: [["all", "Tous"], ["new", "Pas encore écoutés"], ["started", "Commencés"], ["failed", "Ratés ou incomplets"]] },
+        { key: "group", label: "Affichage", value: LIB.group, def: "show", options: [["show", "Par émission"], ["date", "Par jour"]] },
         { key: "order", label: "Ordre", value: LIB.order, def: "recent", options: [["recent", "Plus récents d'abord"], ["old", "Plus anciens d'abord"], ["long", "Plus longs d'abord"]] }] : []),
     ],
     set: (k, val) => { LIB[k] = val; }, onSeg: (k) => { libTab = k; localStorage.setItem("libTab", k); }, onQ: (q) => { LIB.q = q; },
-    reset: () => { Object.assign(LIB, { q: "", station: "", order: "recent", state: "all" }); }, refresh: route,
+    reset: () => { Object.assign(LIB, { q: "", station: "", order: "recent", state: "all" }); }, refresh: () => { localStorage.setItem("libGroup", LIB.group); route(); },
   });
   const nq = (x) => (x || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const keep = (x) => (!LIB.station || x.station_id === LIB.station) && (!LIB.q || nq(`${x.title} ${x.station_name || ""}`).includes(nq(LIB.q)));
@@ -2418,14 +2467,9 @@ views.library = async (v) => {
       : LIB.state === "new" ? r.status === "done" && !r.progress : r.status === "done" && r.progress && !r.progress.done);
     if (LIB.order === "old") list = list.reverse(); else if (LIB.order === "long") list.sort((a, b) => (b.end - b.start) - (a.end - a.start));
     const filtered = list.length !== done.length;
-    body = list.length ? `${filtered ? `<p class="count muted">${list.length} sur ${done.length}</p>` : ""}<div class="list">${list.map((r) => {
-      const pr = r.progress, pct = pr && pr.duration ? Math.min(100, (pr.position / pr.duration) * 100) : 0;
-      return `<div class="item"><button class="txt" style="text-align:left" ${r.status === "done" ? `data-recplay='${esc(JSON.stringify({ url: `api/recordings/${r.id}/audio`, title: r.title, sub: `${r.station_name || ""} · ${dayLabel(r.start)} ${hm(r.start)}`, art: r.logo || r.favicon, key: `rec:${r.id}`, position: pr ? pr.position : 0, duration: r.end - r.start }))}'` : ""}>
-        <b>${pr && pr.done ? "✓ " : ""}${esc(r.title)}</b><small>${esc(r.station_name || "")} · ${dayLabel(r.start)} ${hm(r.start)} · ${human(r.end - r.start - (r.ads_summary ? r.ads_summary.seconds : 0))}${r.ads_summary && r.ads_summary.count ? ` · ✂ ${r.ads_summary.count} pub${r.ads_summary.count > 1 ? "s" : ""} coupée${r.ads_summary.count > 1 ? "s" : ""}` : ""}${r.ads_state === "en cours" ? " · ✂ coupe-pub en cours…" : ""}${r.size ? " · " + bytes(r.size) : ""}${r.via ? " · " + viaBadges(r.via) : ""}${r.status === "failed" ? " · ⚠ " + esc(r.error || "échec") : r.error ? " · ⚠ " + esc(r.error) : ""}</small>
-        ${pct && !(pr && pr.done) ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</button>
-        <div class="acts">${r.status === "done" ? `<a href="api/recordings/${r.id}/audio" download aria-label="Télécharger" style="width:36px;height:36px;display:grid;place-items:center;color:var(--muted)">${ICON.dl}</a>` : ""}
-        ${r.status === "failed" ? `<button class="btn ghost small" data-recretry="${r.id}">Réessayer</button>` : ""}${r.status === "done" ? `<button data-ads="${r.id}" class="${r.ads_summary && r.ads_summary.count ? "on" : ""}" aria-label="Pubs coupées" title="Coupe-pub">✂</button>` : ""}<button data-recdel="${r.id}" aria-label="Supprimer">${ICON.trash}</button></div></div>`;
-    }).join("")}</div>` : done.length ? `<div class="empty"><b>Rien ne correspond</b>Changez les filtres.</div>` : `<div class="empty"><b>Rien d'enregistré pour l'instant</b>Dans les grilles, touchez une émission pour l'enregistrer, ou dans le lecteur, gardez les 30 dernières minutes.</div>`;
+    S.recs = Object.fromEntries(done.map((r) => [r.id, r]));
+    body = list.length ? `${filtered ? `<p class="count muted">${list.length} sur ${done.length}</p>` : ""}${LIB.group === "date" ? recByDate(list) : recByShow(list)}`
+      : done.length ? `<div class="empty"><b>Rien ne correspond</b>Changez les filtres.</div>` : `<div class="empty"><b>Rien d'enregistré pour l'instant</b>Dans les grilles, touchez une émission pour l'enregistrer, ou dans le lecteur, gardez les 30 dernières minutes.</div>`;
   } else if (libTab === "upcoming") {
     const list = upcoming.filter(keep);
     body = list.length ? `<div class="list">${list.map((r) => `<div class="item"><div class="thumb">${r.status === "recording" ? '<span style="color:var(--live)">●</span>' : ICON.rec}</div>
@@ -2774,6 +2818,8 @@ function bind() {
     if ((b = t.closest("[data-episode]"))) { const it = JSON.parse(b.dataset.episode); P.playFile({ kind: "episode", ...it }); openPlayer(); return; }
     if ((b = t.closest("[data-recplay]"))) { const it = JSON.parse(b.dataset.recplay); P.playFile({ kind: "rec", ...it }); openPlayer(); return; }
     if ((b = t.closest("[data-ads]"))) { adsSheet(+b.dataset.ads); return; }
+    if ((b = t.closest("[data-recmenu]"))) { recMenuSheet(+b.dataset.recmenu); return; }
+    if ((b = t.closest("[data-rgroup]"))) { const k = b.dataset.rgroup; LIB.open.has(k) ? LIB.open.delete(k) : LIB.open.add(k); route(); return; }
     if ((b = t.closest("[data-recretry]"))) {
       b.disabled = true; b.textContent = "…";
       try { const r = await api(`recordings/${b.dataset.recretry}/retry`, { method: "POST" }); toast(r.status === "done" ? "Enregistrement récupéré" + (r.error ? ` (${r.error})` : "") : `Toujours impossible : ${r.error || "échec"}`); } catch (err) { toast(err.message); }
