@@ -35,6 +35,8 @@ COMMON_PATHS = ["/grille", "/grille-des-programmes", "/grille-programmes", "/gri
                 "/la-grille", "/programmes", "/programme", "/programmation", "/planning", "/emissions"]
 LINK_WORDS = [(re.compile(r"grille", re.I), 5), (re.compile(r"programm", re.I), 4), (re.compile(r"planning", re.I), 3),
               (re.compile(r"[ée]missions?\b", re.I), 1), (re.compile(r"schedule", re.I), 3)]
+MIN_ITEMS = 6          # en dessous, ce n'est pas une grille
+MIN_SCORE = 10         # heures de journée couvertes au moins
 MAX_PAGES = 14          # pages essayées au plus pendant une recherche
 MAX_DETAIL_FETCH = 12   # pages d'émission lues au plus par passage (résumés)
 DETAIL_TTL = 7 * 86400
@@ -94,10 +96,16 @@ class _Builder(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if self.skip:
-            if tag in SKIP:
+            if tag in SKIP or tag == getattr(self, "_skiptag", None):
                 self.skip += 1
             return
         a = {k: (v or "") for k, v in attrs}
+        if tag in ("button",) or "hidden" in a:
+            # bouton « Écouter le direct », barre de progression cachée : rien d'utile pour la grille
+            if tag not in VOID:
+                self.skip = 1
+                self._skiptag = tag
+            return
         if tag == "meta":
             k = (a.get("property") or a.get("name") or "").lower()
             if k and a.get("content") and k not in self.metas:
@@ -121,8 +129,10 @@ class _Builder(HTMLParser):
 
     def handle_endtag(self, tag):
         if self.skip:
-            if tag in SKIP:
+            if tag in SKIP or tag == getattr(self, "_skiptag", None):
                 self.skip -= 1
+                if not self.skip:
+                    self._skiptag = None
             return
         n = self.cur
         while n is not None and n.tag != tag:
@@ -184,6 +194,15 @@ def find_anchors(root: Node) -> list[Anchor]:
         if n is root:
             continue
         a = n.attrs
+        if re.search(r"duration|duree|durée|length", a.get("class", "") + " " + a.get("itemprop", ""), re.I) \
+                or (a.get("datetime") or "").upper().startswith("P"):
+            continue
+        # 0) horodatage Unix en attribut (starttimeunix="1798344180", data-timestamp…)
+        ts = next((v for k, v in a.items() if re.search(r"start|time|timestamp|begin", k, re.I) and re.fullmatch(r"\d{10}(\d{3})?", v or "")), None)
+        if ts:
+            t = dt.datetime.fromtimestamp(int(ts[:10]), ZoneInfo("Europe/Paris"))
+            out.append(Anchor(n, (t.hour, t.minute), date=t.date()))
+            continue
         # 1) <time datetime="2026-12-28T06:00:00">
         if n.tag == "time" and a.get("datetime"):
             m = ISO.search(a["datetime"])
@@ -305,6 +324,11 @@ ROLE = {
 HOSTS_IN_TITLE = re.compile(r"\s+(?:avec|présentée? par|par)\s+(.+)$", re.I)
 
 
+def _real_title(t: str) -> bool:
+    t = re.sub(rf"{T}", " ", t or "", flags=re.I)
+    return len(re.findall(r"[^\W\d_]", t)) >= 3
+
+
 def _clean_title(t: str) -> str:
     t = re.sub(rf"^\s*{T}\s*(?:(?:-|–|—|à)\s*{T})?\s*[:|·•-]?\s*", "", t, flags=re.I)
     return re.sub(r"\s+", " ", t).strip(" -–|·•:")
@@ -334,10 +358,18 @@ def fields(block: Node, base: str, inner_blocks: list[Node]) -> dict:
                     return t
         return ""
 
-    title = role_text("title")
+    title = ""
+    for n in nodes:  # vrais titres d'abord : h1-h6, role="heading"
+        if n.tag in ("h1", "h2", "h3", "h4", "h5", "h6") or n.attrs.get("role") == "heading":
+            t = n.text(skip)
+            if _real_title(t):
+                title = t
+                break
+    if not title:
+        title = role_text("title")
     if not title:
         for n in nodes:
-            if n.tag in ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b"):
+            if n.tag in ("strong", "b"):
                 t = n.text(skip)
                 if t and not TIME_ONLY.match(t):
                     title = t
@@ -423,7 +455,11 @@ def _heading_day(n: Node, week: list[dt.date], today: dt.date) -> dt.date | None
         m = re.search(r"\b(\d{1,2})[/.](\d{1,2})\b", t)
         if m:
             try:
-                return dt.date(today.year, int(m.group(2)), int(m.group(1)))
+                d = dt.date(today.year, int(m.group(2)), int(m.group(1)))
+                if abs((d - today).days) > 200:
+                    d = d.replace(year=today.year + (1 if d < today else -1))
+                if abs((d - today).days) <= 14:
+                    return d
             except ValueError:
                 pass
         for i, d in enumerate(DAYS_FR):
@@ -490,23 +526,22 @@ def build(blocks: list[Node], anchors: list[Anchor], others: list[Node], base: s
                     break
         inner = [x for x in others if x is not b and b.contains(x)]
         raw.append((day, a, b, fields(b, base, inner)))
-    # jours inconnus : la date de la page, en passant au lendemain quand l'heure revient en arrière
+    # jour inconnu : la date de la page ; dans un même groupe de jours, on passe au lendemain quand l'heure recule
     out = []
-    last_day, last_min = None, -1
+    group, off, last_min = object(), 0, -1
     for day, a, b, f in raw:
-        if not f["title"]:
+        if not _real_title(f["title"]):
             continue
+        if day is not None and abs((day - today).days) > 21:
+            day = None  # date invraisemblable : on se fie à l'ordre de la page
         mins = a.start[0] * 60 + a.start[1]
-        if day is None:
-            d = last_day or day0
-            if last_day is not None and mins + 120 < last_min:
-                d = d + dt.timedelta(days=1)
-            day = d
-        if day != last_day:
-            last_min = -1
-        if last_day is not None and day == last_day and mins + 120 < last_min:
-            day = day + dt.timedelta(days=1)
-        last_day, last_min = day, mins
+        key = day if day is not None else "page"
+        if key != group:
+            group, off, last_min = key, 0, -1
+        elif last_min >= 0 and mins + 120 < last_min and not a.date:
+            off += 1
+        last_min = mins
+        day = (day if day is not None else day0) + dt.timedelta(days=off)
         st = dt.datetime.combine(day, dt.time(0, 0), tz) + dt.timedelta(minutes=mins)
         en = None
         if a.end:
@@ -545,11 +580,15 @@ def plausibility(items: list[dict]) -> float:
     for it in items:
         d = it["end"] - it["start"]
         if 300 <= d <= 6 * 3600:
-            score += min(d, 4 * 3600) / 3600
+            score += min(d, 4 * 3600) / 3600 * (0.5 if d < 15 * 60 else 1)
         titles.add(it["title"].lower())
     if len(titles) < 2:
         return 0.0
     return score * min(1.0, len(titles) / 3)
+
+
+def _titled(items: list[dict]) -> bool:
+    return sum(1 for i in items if _real_title(i["title"])) >= len(items) * 0.8
 
 
 def analyse(page: str, url: str, tz: ZoneInfo, today: dt.date | None = None) -> tuple[list[dict], dict]:
@@ -573,6 +612,27 @@ def analyse(page: str, url: str, tz: ZoneInfo, today: dt.date | None = None) -> 
         sc = plausibility(items)
         if sc > best_score + 0.01 or (abs(sc - best_score) <= 0.01 and len(items) > len(best)):
             best, best_score, best_sig = items, sc, s
+    # l'émission plutôt que ses chroniques : un bloc qui contient les blocs retenus et donne une grille presque
+    # aussi remplie l'emporte (les chroniques remplissent la matinale, l'émission toute la journée)
+    if best_sig:
+        results = {}
+        for s2, blocks in cands.items():
+            if s2 == best_sig:
+                continue
+            inner = cands[best_sig]
+            n_in = sum(1 for x in inner if any(b.contains(x) for b in blocks))
+            if n_in < len(inner) * 0.5:
+                continue
+            others = [n for n in all_blocks if sig(n) != s2]
+            try:
+                items = build(blocks, anchors, others, url, tz, day0, today)
+            except Exception:
+                continue
+            results[s2] = (plausibility(items), items)
+        for s2, (sc, items) in sorted(results.items(), key=lambda kv: -kv[1][0]):
+            if sc >= best_score * 0.6 and len(items) >= 3 and _titled(items):
+                best, best_score, best_sig = items, sc, s2
+                break
     info = {"anchors": len(anchors), "candidates": len(cands), "score": round(best_score, 1),
             "block": f"{best_sig[0]}.{'.'.join(best_sig[1])}" if best_sig else None}
     return best, info
@@ -648,9 +708,13 @@ def discover(station: dict, tz: ZoneInfo, log=None) -> dict | None:
             if not pg:
                 continue
             items, info = analyse(pg, fin, tz)
+            path = urlparse(fin).path.strip("/")
+            # une page « grille »/« programmes » à la racine vaut plus qu'une page d'émission (/programmes/xxx)
+            bonus = 1.5 if re.fullmatch(r"(la-)?(grille|programmes?|programmation|planning)([-_][\w-]+)?(/[\d-]+)?", path, re.I) else 1.0
+            info["score"] = round(info.get("score", 0) * bonus, 1)
             if log:
                 log(f"{fin} : {len(items)} créneaux (score {info.get('score', 0)})")
-            if items and (not found or info["score"] > found["score"]):
+            if len(items) >= MIN_ITEMS and (not found or info["score"] > found["score"]):
                 today = dt.datetime.now(tz).date()
                 found = {"url": fin, "tpl": date_template(fin, page_date(fin, today) or today) if page_date(fin, today) else None,
                          "count": len(items), "score": info["score"], "block": info.get("block")}
@@ -753,7 +817,7 @@ def fetch(db, station: dict, tz: ZoneInfo, log=None) -> list[dict]:
         except Exception as e:
             items, info = [], {"error": str(e)}
         prev = cfg.get("count") or 0
-        if items and len(items) >= max(3, prev * 0.4):
+        if items and len(items) >= max(MIN_ITEMS, prev * 0.4) and plausibility(items) >= MIN_SCORE:
             enrich(db, items)
             db.set(key, {**cfg, "count": len(items), "ok_at": time.time(), "at": time.time(), "fails": 0,
                          "block": info.get("block") or cfg.get("block")})
@@ -772,9 +836,11 @@ def fetch(db, station: dict, tz: ZoneInfo, log=None) -> list[dict]:
         items, info = fetch_days(cfg, tz)
     except Exception:
         items = []
-    if items:
+    if items and len(items) >= MIN_ITEMS and plausibility(items) >= MIN_SCORE:
         enrich(db, items)
         cfg.update(count=len(items), ok_at=time.time())
+    else:
+        items = []
     db.set(key, cfg)
     return items
 
