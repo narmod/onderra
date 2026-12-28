@@ -823,3 +823,5 @@ a.mrow { text-decoration: none; }
 .together-bar .btn { flex: none; }
 .together-bar.hidden { display: none; }
 .cast-item input { accent-color: var(--accent); flex: none; }
+.together-bar .tg-n { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--card); border: 1px solid var(--line); color: var(--text); font-size: 17px; line-height: 1; }
+.together-bar .tg-lag { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); min-width: 46px; text-align: center; }

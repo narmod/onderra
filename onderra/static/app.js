@@ -406,7 +406,8 @@ const P = {
       return;
     }
     const b = this.buf; if (!b || !b.first) return;
-    const target = Math.max(b.first, Math.min(T, (b.live || now()) - 6));
+    const liveNow = b.live ? b.live + Math.max(0, now() - (this.bufAt || now())) : now(); // le tampon a avancé depuis la dernière lecture
+    const target = Math.max(b.first, Math.min(T, liveNow - 6));
     const a = audio(), w = this.wall();
     a.currentTime = Math.max(0, a.currentTime + (target - w));
   },
@@ -3037,7 +3038,7 @@ const TOG = {
     const it = this.item(); if (!it) return;
     const a = audio();
     try {
-      const r = await api("together", { method: "POST", body: { client: CID, name: deviceName(), item: it, pos: this.pos(), playing: !a.paused, rate: P.isLive() ? 1 : (P.speed || 1), new: isNew } });
+      const r = await api("together", { method: "POST", body: { client: CID, name: deviceName(), at: this.off ? this.serverNow() : null, item: it, pos: this.pos() - this.lag / 1000, playing: !a.paused, rate: P.isLive() ? 1 : (P.speed || 1), new: isNew } });
       this.g = r.group; this.rev = r.group.rev;
     } catch (_) {}
   },
@@ -3060,15 +3061,31 @@ const TOG = {
     if (g.playing && a.paused) { this.hold(); P.wantPlay = true; a.play().catch(() => {}); return; }
     if (!g.playing && !a.paused) { this.hold(); a.pause(); return; }
     if (!g.playing) return;
-    const want = this.expected(g), have = this.pos();
+    // lag : retard propre à cet appareil (Bluetooth, AirPlay…), réglé à l'oreille avec − / +
+    const want = this.expected(g) + this.lag / 1000, have = this.pos();
     if (have == null || !isFinite(have)) return;
-    const d = want - have;
-    if (Math.abs(d) > 1.5) {
-      this.hold(); this.setRate(1);
-      if (P.isLive()) P.seekWall(want + 0.3); else a.currentTime = Math.max(0, want + 0.3);
-    } else if (Math.abs(d) > 0.12) this.setRate(d > 0 ? 1.04 : 0.96);
-    else this.setRate(1);
+    const d = want - have, t = Date.now();
+    this.gap = d;
+    if (this.seekCheck) { // après un saut : on apprend de combien ce lecteur rate sa cible (iPhone : saut au début d'un morceau)
+      if (Math.abs(d) < 1.5) this.bias = Math.max(-2, Math.min(2, (this.bias || 0) + d * 0.5));
+      this.seekCheck = false;
+      if (window.TOGDBG) console.log("tog bias", this.bias.toFixed(3), "résidu", d.toFixed(3));
+    }
+    if (window.TOGDBG) console.log("tog d", d.toFixed(3), "rate", this.rate, "g.pos", g.pos.toFixed(2), "g.t", g.t.toFixed(2), "sn", this.serverNow().toFixed(2), "have", have.toFixed(2), "by", g.by, "rev", g.rev);
+    const rateStuck = this.rate !== 1 && t - this.rateAt > 6000 && Math.abs(d) > Math.abs(this.rateD) * 0.7;
+    if (Math.abs(d) > 1.5 || (Math.abs(d) > 0.08 && rateStuck)) {
+      // grand écart, ou la vitesse n'a pas d'effet (lecteur natif de l'iPhone sur le direct) : saut précis
+      this.hold(3500); this.setRate(1); this.seekCheck = true;
+      const to = want + (this.bias || 0) + 0.05;
+      if (P.isLive()) P.seekWall(to); else a.currentTime = Math.max(0, to);
+    } else if (Math.abs(d) > 0.06) {
+      if (this.rate === 1) { this.rateAt = t; this.rateD = d; }
+      this.setRate(d > 0 ? 1.05 : 0.95);
+    } else this.setRate(1);
+    renderTogether();
   },
+  lag: +(localStorage.getItem("togLag") || 0), gap: null, bias: +(localStorage.getItem("togBias") || 0), rateAt: 0, rateD: 0, seekCheck: false,
+  nudge(ms) { this.lag += ms; localStorage.setItem("togLag", String(this.lag)); renderTogether(); },
   async begin() { // lance une écoute commune avec ce qu'on écoute
     this.on = true; localStorage.setItem("together", "1");
     await this.publish(true); this.start(); renderTogether();
@@ -3093,13 +3110,16 @@ function renderTogether() {
   el.classList.remove("hidden");
   const others = g.members.filter((m) => m.client !== CID).map((m) => m.name);
   el.innerHTML = mine && TOG.on
-    ? `<span>👥 Écoute commune${others.length ? " avec " + esc(others.join(", ")) : " · en attente d'autres appareils"}</span><button class="link" data-togleave>Quitter</button>`
+    ? `<span>👥 ${others.length ? esc(others.join(", ")) : "en attente d'autres appareils"}${TOG.gap != null && others.length ? ` · ${Math.abs(TOG.gap) < 0.06 ? "calé" : (TOG.gap > 0 ? "+" : "−") + Math.round(Math.abs(TOG.gap) * 1000) + " ms"}` : ""}</span>
+      <button class="tg-n" data-tognudge="-40" aria-label="Cet appareil 40 ms plus tard" title="Cet appareil est en avance : le retarder">−</button><small class="tg-lag" title="Réglage fin de cet appareil">${TOG.lag > 0 ? "+" : ""}${TOG.lag} ms</small><button class="tg-n" data-tognudge="40" aria-label="Cet appareil 40 ms plus tôt" title="Cet appareil est en retard : l'avancer">+</button>
+      <button class="link" data-togleave>Quitter</button>`
     : `<span>👥 ${esc(g.item.title || "Écoute commune")} sur ${esc(g.members.map((m) => m.name).join(", "))}</span><button class="btn small" data-togjoin>Rejoindre</button>`;
 }
 (() => {
   const bar = document.createElement("div"); bar.id = "together-bar"; bar.className = "together-bar hidden";
   document.body.appendChild(bar);
-  bar.addEventListener("click", (e) => { if (e.target.closest("[data-togjoin]")) TOG.join(); if (e.target.closest("[data-togleave]")) TOG.leave(); });
+  bar.addEventListener("click", (e) => { let b; if (e.target.closest("[data-togjoin]")) TOG.join(); if (e.target.closest("[data-togleave]")) TOG.leave(); if ((b = e.target.closest("[data-tognudge]"))) TOG.nudge(+b.dataset.tognudge); });
+  setInterval(() => { if (TOG.bias) localStorage.setItem("togBias", String(TOG.bias.toFixed(3))); }, 30000);
   const a = audio();
   ["play", "pause", "seeked"].forEach((ev) => a.addEventListener(ev, () => { if (TOG.on && !P.switching) TOG.publishSoon(); }));
   // une autre écoute commune existe ? on le montre, toutes les 15 s

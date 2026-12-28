@@ -952,10 +952,16 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             raise HTTPException(400, "écoute incomplète")
         members = list(dict.fromkeys([*(together.get("members") or []), cid])) if together and not b.get("new") else [cid]
         together.clear()
+        at_ = time.time()
+        try:  # heure (du serveur) à laquelle l'appareil a lu cette position : évite l'erreur due au trajet réseau
+            if b.get("at") and abs(float(b["at"]) - at_) < 2:
+                at_ = float(b["at"])
+        except (TypeError, ValueError):
+            pass
         ms = together.get("mseen", {}) if not b.get("new") else {}
         names = together.get("names", {}) if not b.get("new") else {}
         together.update({"item": item, "pos": float(b.get("pos") or 0), "playing": bool(b.get("playing", True)),
-                         "rate": float(b.get("rate") or 1), "t": time.time(), "by": cid, "seen": time.time(),
+                         "rate": float(b.get("rate") or 1), "t": at_, "by": cid, "seen": time.time(),
                          "rev": int(time.time() * 1000), "members": members,
                          "mseen": {**ms, cid: time.time()}, "names": {**names, cid: str(b.get("name") or "")[:60] or names.get(cid, "")}})
         return together_get()
