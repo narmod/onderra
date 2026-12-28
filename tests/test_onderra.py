@@ -1342,3 +1342,16 @@ def test_recurring_recording_follows_grid(client):
     db.x("UPDATE guide SET title='Spéciale fêtes' WHERE station_id='rtl2x' AND title='Les Grosses Têtes'")
     rec.tick(now)
     assert not db.one("SELECT 1 FROM recordings WHERE id=?", (r["id"],))
+
+
+def test_together_group(client):
+    it = {"kind": "live", "station_id": "x", "title": "X"}
+    g = client.post("/api/together", json={"client": "a", "name": "iPhone", "item": it, "pos": 1000, "playing": True, "new": True}).json()["group"]
+    assert [m["name"] for m in g["members"]] == ["iPhone"]
+    g = client.post("/api/together/join", json={"client": "b", "name": "PC"}).json()["group"]
+    assert {m["client"] for m in g["members"]} == {"a", "b"}
+    r = client.get("/api/together?client=b").json()
+    assert r["group"]["item"]["station_id"] == "x" and r["group"]["playing"] and r["now"] >= r["group"]["t"]
+    client.post("/api/together/join", json={"client": "b", "leave": True})
+    client.post("/api/together/join", json={"client": "a", "leave": True})
+    assert client.get("/api/together").json()["group"] is None

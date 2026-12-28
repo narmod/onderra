@@ -794,6 +794,8 @@ async function playerAction(act) {
   if (act === "close") return closePlayer();
   if (act === "skins") return openSettings(true);
   if (act === "cast") return openCast();
+  if (act === "together") return TOG.begin();
+  if (act === "togleave") return TOG.leave();
   if (act === "source") { if (c && P.isLive()) sourcePicker(c.id); return; }
   if (act === "stpage") { if (c && P.isLive()) { closePlayer(); location.hash = "#/station/" + encodeURIComponent(c.id); } return; }
   if (act === "play") return P.toggle();
@@ -857,7 +859,8 @@ function moreMenu() {
   const nsrc = live && c.station && c.station.sources ? c.station.sources.length : 0;
   menuSheet("Plus", [
     live && s && P.buf?.first && s.start >= P.buf.first - 5 && ["showstart", "Reprendre au début de l'émission", `${s.title}, depuis ${hm(s.start)}`],
-    ["cast", "Écouter sur…", "une enceinte de la maison"],
+    ["cast", "Écouter sur…", "une ou plusieurs enceintes de la maison"],
+    TOG.on ? ["togleave", "Quitter l'écoute commune", "cet appareil reprend sa liberté"] : ["together", "Écouter ensemble", "d'autres téléphones ou ordinateurs suivent la même écoute, calés à la seconde"],
     live && ["stpage", "Grille de la radio", c.title],
     ["skins", "Habillage du lecteur", "skins et thème"],
   ]);
@@ -2600,16 +2603,24 @@ async function openCast() {
   else if (body.kind === "rec") body.rec_id = +String(c.key || "").split(":")[1];
   else body.url = c.url;
   const list = players.filter((p) => p.state !== "unavailable");
-  $(".cast-list").innerHTML = list.length ? list.map((p) => `<button class="item" data-cast="${esc(p.entity_id)}" style="width:100%;text-align:left">
-      <div class="thumb">${p.music_assistant ? "♫" : "🔈"}</div><div style="min-width:0"><b>${esc(p.name)}</b>
-      <small class="muted" style="display:block">${p.music_assistant ? "Music Assistant" : "Home Assistant"}${p.playing ? " · ♪ " + esc(p.playing) : p.state === "playing" ? " · en lecture" : ""}</small></div></button>`).join("")
+  $(".cast-list").innerHTML = list.length ? list.map((p) => `<label class="item cast-item" style="width:100%;text-align:left;cursor:pointer">
+      <div class="thumb">${p.music_assistant ? "♫" : "🔈"}</div><div style="min-width:0;flex:1"><b>${esc(p.name)}</b>
+      <small class="muted" style="display:block">${p.music_assistant ? "Music Assistant" : "Home Assistant"}${p.playing ? " · ♪ " + esc(p.playing) : p.state === "playing" ? " · en lecture" : ""}</small></div>
+      <input type="checkbox" data-cast="${esc(p.entity_id)}" style="width:22px;height:22px"></label>`).join("")
+      + `<p class="muted small" style="margin:10px 4px 0">Cochez une ou plusieurs enceintes. Celles de Music Assistant jouent ensemble, parfaitement calées.</p>
+      <div class="row" style="margin-top:10px"><button class="btn" data-castgo disabled>Écouter</button></div>`
     : '<div class="empty">Aucune enceinte disponible dans Home Assistant.</div>';
-  $(".cast-list").addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-cast]"); if (!b) return;
+  const box = $(".cast-list");
+  const checked = () => [...box.querySelectorAll("[data-cast]:checked")].map((x) => x.dataset.cast);
+  box.addEventListener("change", () => { const n = checked().length; const g = box.querySelector("[data-castgo]"); g.disabled = !n; g.textContent = n > 1 ? `Écouter sur ${n} enceintes` : "Écouter"; });
+  box.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-castgo]"); if (!b) return;
+    const ids = checked();
+    b.disabled = true; b.textContent = "…";
     try {
-      const r = await api("cast", { method: "POST", body: { ...body, entity_id: b.dataset.cast } });
-      audio().pause(); closeSheet(); toast(`En lecture sur ${r.player}`);
-    } catch (err) { toast(err.message); }
+      const r = await api("cast", { method: "POST", body: { ...body, entity_ids: ids } });
+      audio().pause(); closeSheet(); toast(`En lecture sur ${r.player}${ids.length > 1 ? (r.synced ? " (calées ensemble)" : " (chacune de son côté)") : ""}`);
+    } catch (err) { toast(err.message); b.disabled = false; b.textContent = "Écouter"; }
   });
 }
 
@@ -2995,3 +3006,104 @@ async function init() {
   }
 }
 document.addEventListener("DOMContentLoaded", init);
+
+// ---- Écouter ensemble : plusieurs appareils sur la même radio ou le même enregistrement, à la même seconde.
+// Le serveur garde l'état commun (quoi, position, lecture/pause, à quelle heure) ; chaque appareil s'y cale
+// toutes les 2 s : saut si l'écart dépasse 1,5 s, sinon vitesse ±4 % le temps de rattraper.
+const TOG = {
+  on: localStorage.getItem("together") === "1", g: null, rev: 0, off: 0, applying: 0, timer: null, rate: 1, pubT: null,
+  start() { if (!this.timer) { this.timer = setInterval(() => this.sync(), 2000); this.sync(); } },
+  stop() { clearInterval(this.timer); this.timer = null; this.setRate(1); },
+  async fetchState() {
+    const t0 = Date.now() / 1000;
+    const r = await api(`together?client=${encodeURIComponent(CID)}&name=${encodeURIComponent(deviceName())}`);
+    const t1 = Date.now() / 1000;
+    if (t1 - t0 < 0.5) this.off = this.off ? this.off * 0.7 + (r.now + (t1 - t0) / 2 - t1) * 0.3 : r.now + (t1 - t0) / 2 - t1;
+    this.g = r.group;
+    return r.group;
+  },
+  serverNow() { return Date.now() / 1000 + this.off; },
+  // ce qu'on joue, sous la forme partagée
+  item() {
+    const c = P.cur; if (!c) return null;
+    if (c.kind === "live") return { kind: "live", station_id: c.id, title: c.title };
+    return { kind: c.kind === "rec" ? "rec" : "episode", url: c.url, title: c.title, sub: c.sub, art: c.art, key: c.key, duration: c.duration };
+  },
+  pos() { return P.isLive() ? P.wall() : audio().currentTime; },
+  same(it) { const c = P.cur; if (!c || !it) return false; return it.kind === "live" ? c.kind === "live" && c.id === it.station_id : c.url === it.url; },
+  expected(g) { return g.pos + (g.playing ? (this.serverNow() - g.t) * (g.rate || 1) : 0); },
+  async publish(isNew = false) {
+    if ((!this.on && !isNew) || this.applying > Date.now()) return;
+    const it = this.item(); if (!it) return;
+    const a = audio();
+    try {
+      const r = await api("together", { method: "POST", body: { client: CID, name: deviceName(), item: it, pos: this.pos(), playing: !a.paused, rate: P.isLive() ? 1 : (P.speed || 1), new: isNew } });
+      this.g = r.group; this.rev = r.group.rev;
+    } catch (_) {}
+  },
+  publishSoon() { clearTimeout(this.pubT); this.pubT = setTimeout(() => this.publish(), 400); },
+  hold(ms = 2500) { this.applying = Date.now() + ms; },
+  setRate(r) { if (this.rate === r) return; this.rate = r; const a = audio(); a.playbackRate = r * (P.isLive() ? 1 : (P.speed || 1)); },
+  async sync() {
+    if (!this.on) return;
+    let g; try { g = await this.fetchState(); } catch (_) { return; }
+    if (!g || !g.members.some((m) => m.client === CID)) { this.leave(true); return; }
+    renderTogether();
+    if (this.applying > Date.now()) return;
+    const a = audio(), it = g.item;
+    if (!this.same(it)) { // l'autre appareil a changé de radio ou d'enregistrement
+      this.hold(6000); this.rev = g.rev;
+      if (it.kind === "live") { const st = (S.stations || []).find((s) => s.id === it.station_id) || (await api("stations?all=true")).find((s) => s.id === it.station_id); if (st) P.playStation(st, { at: this.expected(g) }); }
+      else P.playFile({ ...it, kind: it.kind, position: this.expected(g) });
+      return;
+    }
+    if (g.playing && a.paused) { this.hold(); P.wantPlay = true; a.play().catch(() => {}); return; }
+    if (!g.playing && !a.paused) { this.hold(); a.pause(); return; }
+    if (!g.playing) return;
+    const want = this.expected(g), have = this.pos();
+    if (have == null || !isFinite(have)) return;
+    const d = want - have;
+    if (Math.abs(d) > 1.5) {
+      this.hold(); this.setRate(1);
+      if (P.isLive()) P.seekWall(want + 0.3); else a.currentTime = Math.max(0, want + 0.3);
+    } else if (Math.abs(d) > 0.12) this.setRate(d > 0 ? 1.04 : 0.96);
+    else this.setRate(1);
+  },
+  async begin() { // lance une écoute commune avec ce qu'on écoute
+    this.on = true; localStorage.setItem("together", "1");
+    await this.publish(true); this.start(); renderTogether();
+    toast("Écoute commune lancée : sur un autre appareil, ouvrez Onderra et touchez « Rejoindre »");
+  },
+  async join() {
+    try { await api("together/join", { method: "POST", body: { client: CID, name: deviceName() } }); } catch (e) { toast(e.message); return; }
+    this.on = true; localStorage.setItem("together", "1"); this.start();
+    openPlayer(); toast("Vous écoutez avec les autres appareils");
+  },
+  async leave(silent = false) {
+    this.on = false; localStorage.removeItem("together"); this.stop();
+    if (!silent) api("together/join", { method: "POST", body: { client: CID, leave: true } }).catch(() => {});
+    renderTogether();
+  },
+};
+// bandeau : dans le lecteur (membres) et sur l'accueil (« Rejoindre »)
+function renderTogether() {
+  const g = TOG.g, el = $("#together-bar"); if (!el) return;
+  const mine = g && g.members.some((m) => m.client === CID);
+  if (!g || (!mine && !g.members.length)) { el.innerHTML = ""; el.classList.add("hidden"); return; }
+  el.classList.remove("hidden");
+  const others = g.members.filter((m) => m.client !== CID).map((m) => m.name);
+  el.innerHTML = mine && TOG.on
+    ? `<span>👥 Écoute commune${others.length ? " avec " + esc(others.join(", ")) : " · en attente d'autres appareils"}</span><button class="link" data-togleave>Quitter</button>`
+    : `<span>👥 ${esc(g.item.title || "Écoute commune")} sur ${esc(g.members.map((m) => m.name).join(", "))}</span><button class="btn small" data-togjoin>Rejoindre</button>`;
+}
+(() => {
+  const bar = document.createElement("div"); bar.id = "together-bar"; bar.className = "together-bar hidden";
+  document.body.appendChild(bar);
+  bar.addEventListener("click", (e) => { if (e.target.closest("[data-togjoin]")) TOG.join(); if (e.target.closest("[data-togleave]")) TOG.leave(); });
+  const a = audio();
+  ["play", "pause", "seeked"].forEach((ev) => a.addEventListener(ev, () => { if (TOG.on && !P.switching) TOG.publishSoon(); }));
+  // une autre écoute commune existe ? on le montre, toutes les 15 s
+  setInterval(() => { if (!TOG.on) TOG.fetchState().then(renderTogether).catch(() => {}); }, 15000);
+  TOG.fetchState().then(renderTogether).catch(() => {});
+  if (TOG.on) TOG.start();
+})();

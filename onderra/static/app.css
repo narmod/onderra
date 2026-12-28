@@ -813,3 +813,13 @@ body[data-mode="light"] .hero { box-shadow: 0 10px 30px rgba(0,0,0,.06); }
 .mrow.danger b { color: var(--live); }
 a.mrow { text-decoration: none; }
 @media (max-width: 600px) { [data-view="library"] .phead p { display: none; } .fseg, .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; } }
+
+/* écouter ensemble */
+.together-bar { position: fixed; left: 50%; transform: translateX(-50%); top: calc(8px + var(--safe-t)); z-index: 70; display: flex; align-items: center; gap: 10px;
+  max-width: min(94vw, 560px); padding: 7px 8px 7px 14px; border-radius: 999px; background: var(--card2); border: 1px solid var(--accent); box-shadow: 0 8px 30px rgba(0,0,0,.35);
+  font-size: 13.5px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.together-bar span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.together-bar .link { color: var(--accent); flex: none; padding: 4px 8px; }
+.together-bar .btn { flex: none; }
+.together-bar.hidden { display: none; }
+.cast-item input { accent-color: var(--accent); flex: none; }

@@ -922,6 +922,61 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         }
         return {"stop": False}
 
+    # ---- écouter ensemble : un état partagé (quoi, où, lecture/pause) que chaque appareil suit
+    together: dict = {}
+
+    @app.get("/api/together")
+    def together_get(client: str = "", name: str = ""):
+        t = time.time()
+        if together and client in together.get("members", []):
+            together.setdefault("mseen", {})[client] = t
+            if name:
+                together.setdefault("names", {})[client] = name[:60]
+        if together:  # un appareil qui ne donne plus signe de vie depuis 30 s a quitté le groupe
+            ms = together.get("mseen", {})
+            together["members"] = [c for c in together.get("members", []) if t - ms.get(c, t) < 30]
+            if not together["members"] or t - together.get("seen", 0) > 6 * 3600:
+                together.clear()
+        g = {k: v for k, v in together.items() if k not in ("mseen", "names")} if together else None
+        if g:
+            names = together.get("names", {})
+            g["members"] = [{"client": c, "name": names.get(c) or (listeners.get(c) or {}).get("name") or "Appareil"} for c in g["members"]]
+        return {"now": t, "group": g}
+
+    @app.post("/api/together")
+    def together_set(b: dict = Body(...)):
+        """Un appareil du groupe a changé quelque chose (radio, position, lecture/pause) : tout le monde suit."""
+        cid = str(b.get("client") or "")[:40]
+        item = b.get("item")
+        if not cid or not isinstance(item, dict) or item.get("kind") not in ("live", "rec", "episode"):
+            raise HTTPException(400, "écoute incomplète")
+        members = list(dict.fromkeys([*(together.get("members") or []), cid])) if together and not b.get("new") else [cid]
+        together.clear()
+        ms = together.get("mseen", {}) if not b.get("new") else {}
+        names = together.get("names", {}) if not b.get("new") else {}
+        together.update({"item": item, "pos": float(b.get("pos") or 0), "playing": bool(b.get("playing", True)),
+                         "rate": float(b.get("rate") or 1), "t": time.time(), "by": cid, "seen": time.time(),
+                         "rev": int(time.time() * 1000), "members": members,
+                         "mseen": {**ms, cid: time.time()}, "names": {**names, cid: str(b.get("name") or "")[:60] or names.get(cid, "")}})
+        return together_get()
+
+    @app.post("/api/together/join")
+    def together_join(b: dict = Body(...)):
+        cid = str(b.get("client") or "")[:40]
+        if not together:
+            raise HTTPException(404, "aucune écoute commune")
+        if b.get("leave"):
+            together["members"] = [c for c in together.get("members", []) if c != cid]
+            if not together["members"]:
+                together.clear()
+        else:
+            if cid not in together.get("members", []):
+                together.setdefault("members", []).append(cid)
+            together.setdefault("mseen", {})[cid] = time.time()
+            if b.get("name"):
+                together.setdefault("names", {})[cid] = str(b["name"])[:60]
+        return together_get()
+
     @app.get("/api/listen")
     def listen_list():
         rows = listener_rows()
@@ -2626,9 +2681,10 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
     @app.post("/api/cast")
     def cast(body: dict = Body(...), request: Request = None):
         """Envoie une radio (avec retour en arrière), un enregistrement ou un épisode vers une enceinte."""
-        entity = body.get("entity_id")
-        if not entity:
+        ents = [e for e in (body.get("entity_ids") or [body.get("entity_id")]) if e]
+        if not ents:
             raise HTTPException(400, "enceinte manquante")
+        entity = ents[0]
         base = core.settings().get("base_url") or str(request.base_url).rstrip("/")
         kind = body.get("kind", "live")
         if kind == "live":
@@ -2645,15 +2701,33 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
             media_type = "track"
         players = {p["entity_id"]: p for p in cast_players()}
         p = players.get(entity)
-        if not p:
+        if not p or any(e not in players for e in ents):
             raise HTTPException(404, "enceinte inconnue")
+        others = ents[1:]
+        ma_others = [e for e in others if players[e]["music_assistant"]]
+        if p["music_assistant"] and ma_others:
+            # Music Assistant joue le même son, calé, sur toutes les enceintes du groupe
+            try:
+                ha_call("POST", "/api/services/media_player/join", {"entity_id": entity, "group_members": ma_others})
+            except HTTPException:
+                pass  # enceintes de familles différentes : chacune jouera pour soi
+        solo = [e for e in others if not (p["music_assistant"] and e in ma_others)]
+        for e in solo:
+            q = players[e]
+            if q["music_assistant"]:
+                ha_call("POST", "/api/services/music_assistant/play_media",
+                        {"entity_id": e, "media_id": url, "media_type": media_type, "enqueue": "replace"})
+            else:
+                ha_call("POST", "/api/services/media_player/play_media",
+                        {"entity_id": e, "media_content_id": url, "media_content_type": "music"})
         if p["music_assistant"]:
             ha_call("POST", "/api/services/music_assistant/play_media",
                     {"entity_id": entity, "media_id": url, "media_type": media_type, "enqueue": "replace"})
         else:
             ha_call("POST", "/api/services/media_player/play_media",
                     {"entity_id": entity, "media_content_id": url, "media_content_type": "music"})
-        return {"ok": True, "url": url, "player": p["name"]}
+        names = [players[e]["name"] for e in ents]
+        return {"ok": True, "url": url, "player": " + ".join(names), "synced": bool(p["music_assistant"] and ma_others)}
 
     @app.post("/api/cast/control")
     def cast_control(body: dict = Body(...)):
