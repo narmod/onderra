@@ -33,6 +33,35 @@ def occurrences(show: dict, frm: float, to: float, tz: ZoneInfo) -> list[tuple[f
     return out
 
 
+STOP = {"le", "la", "les", "l", "de", "du", "des", "d", "et", "en", "a", "au", "aux", "avec", "the", "emission", "integrale", "best", "of"}
+
+
+def _words(t: str) -> set[str]:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
+    return {w for w in re.findall(r"[a-z0-9]+", t) if w not in STOP}
+
+
+def follow_grid(db: DB, show: dict, a: float, b: float) -> tuple[float, float, str]:
+    """Horaire réel d'une diffusion d'après la grille de la radio.
+    « grid » : la grille donne l'émission (horaire repris) ; « absent » : la grille du jour est là mais sans
+    l'émission (et elle l'a déjà donnée un autre jour) ; « fixed » : pas de grille, on garde l'horaire réglé."""
+    sw = _words(show["title"])
+    items = db.q("SELECT start, end, title FROM guide WHERE station_id=? AND end>? AND start<? ORDER BY start",
+                 (show["station_id"], a - 4 * 3600, b + 4 * 3600))
+    if not sw or not items:
+        return a, b, "fixed"
+    hits = [it for it in items if (iw := _words(it["title"])) and (sw <= iw or (iw <= sw and len(iw) >= 2))]
+    if hits:
+        it = min(hits, key=lambda it: abs(it["start"] - a))
+        db.set(f"showgrid:{show['id']}", time.time())
+        return it["start"], it["end"], "grid"
+    covered = items[0]["start"] <= a + 600 and items[-1]["end"] >= b - 600
+    if covered and db.get(f"showgrid:{show['id']}"):
+        return a, b, "absent"
+    return a, b, "fixed"
+
+
 class Recorder:
     def __init__(self, db: DB, tuners: TunerManager, rec_dir: Path, settings):
         self.db = db
@@ -71,13 +100,30 @@ class Recorder:
         for show in self.db.q("SELECT sh.*, s.margin_before mb, s.margin_after ma FROM shows sh "
                               "LEFT JOIN stations s ON s.id=sh.station_id WHERE sh.record=1"):
             mb, ma = (show.get("mb") or 0) * 60, (show.get("ma") or 0) * 60
-            for a, b in occurrences(show, now, now + 36 * 3600, tz):
-                # une diffusion = un enregistrement, même si les marges changent entre-temps
-                if not self.db.one("SELECT 1 FROM recordings WHERE show_id=? AND start>? AND start<?",
-                                   (show["id"], a - 3600, a + 60)):
-                    self.db.x("INSERT OR IGNORE INTO recordings(station_id,show_id,title,start,end,status,created) "
-                              "VALUES(?,?,?,?,?,'scheduled',?)",
-                              (show["station_id"], show["id"], show["title"], a - mb, b + ma, now))
+            for a0, b0 in occurrences(show, now - 4 * 3600, now + 36 * 3600, tz):
+                # l'horaire suit la grille de la radio (avancée, retard, émission supprimée ce jour-là)
+                a, b, how = follow_grid(self.db, show, a0, b0)
+                if b <= now:
+                    continue
+                # une diffusion = un enregistrement, même si les marges ou l'horaire changent entre-temps
+                cur = self.db.one("SELECT * FROM recordings WHERE show_id=? AND start>? AND start<?",
+                                  (show["id"], min(a, a0) - 4 * 3600, max(a, a0) + 4 * 3600))
+                if cur:
+                    if cur["status"] == "scheduled" and cur["start"] > now + pre + 60:
+                        if how == "absent":
+                            self.db.x("DELETE FROM recordings WHERE id=?", (cur["id"],))
+                            log.info("« %s » absente de la grille : enregistrement retiré", show["title"])
+                        elif abs(cur["start"] - (a - mb)) > 60 or abs(cur["end"] - (b + ma)) > 60:
+                            self.db.x("UPDATE recordings SET start=?, end=? WHERE id=?", (a - mb, b + ma, cur["id"]))
+                            log.info("« %s » : horaire repris de la grille", show["title"])
+                    elif cur["status"] == "recording" and how == "grid" and b + ma > cur["end"] and a - mb < cur["end"]:
+                        self.db.x("UPDATE recordings SET end=? WHERE id=?", (b + ma, cur["id"]))  # l'émission finit plus tard
+                    continue
+                if how == "absent" or a <= now:
+                    continue
+                self.db.x("INSERT OR IGNORE INTO recordings(station_id,show_id,title,start,end,status,created) "
+                          "VALUES(?,?,?,?,?,'scheduled',?)",
+                          (show["station_id"], show["id"], show["title"], a - mb, b + ma, now))
         # 2) préchargement : émissions préférées et enregistrements à venir
         for show in self.db.q("SELECT * FROM shows WHERE favorite=1 OR record=1"):
             for a, b in occurrences(show, now - 6 * 3600, now + pre + 60, tz):

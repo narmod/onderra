@@ -1315,3 +1315,30 @@ def test_podcast_episodes_same_day_integrale_first(client):
     groups = client.core.podcast_episodes(r)
     assert [e["title"] for e in groups[0]] == ["L'INTÉGRALE - Émission du lundi 21 décembre"]
     assert all("27 décembre" not in e["title"] for g in groups for e in g)
+
+
+def test_recurring_recording_follows_grid(client):
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    db, rec = client.core.db, client.core.recorder
+    tz = ZoneInfo("Europe/Paris")
+    db.x("INSERT INTO stations(id,name,url) VALUES('rtl2x','RTL','http://x')")
+    sid = db.x("INSERT INTO shows(station_id,title,days,start,duration,record,created) VALUES('rtl2x','Les Grosses Têtes','0123456','15:30',150,1,0)")
+    base = dt.datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(days=1)
+    at = lambda h, m: (base + dt.timedelta(hours=h, minutes=m)).timestamp()  # noqa: E731
+    now = at(8, 0)
+    # demain, la grille dit 16h-18h
+    for s, e, t in [(at(14, 0), at(16, 0), "Laissez-vous tenter"), (at(16, 0), at(18, 0), "Les Grosses Têtes"), (at(18, 0), at(20, 0), "On refait le match")]:
+        db.x("INSERT INTO guide(station_id,start,end,title) VALUES('rtl2x',?,?,?)", (s, e, t))
+    rec.tick(now)
+    r = db.one("SELECT * FROM recordings WHERE show_id=? AND start>?", (sid, at(0, 0)))
+    assert r["start"] == at(16, 0) and r["end"] == at(18, 0)
+    # la grille change : 17h-19h → l'enregistrement suit
+    db.x("UPDATE guide SET start=?, end=? WHERE station_id='rtl2x' AND title='Les Grosses Têtes'", (at(17, 0), at(19, 0)))
+    rec.tick(now)
+    r = db.one("SELECT * FROM recordings WHERE id=?", (r["id"],))
+    assert r["start"] == at(17, 0) and r["end"] == at(19, 0)
+    # l'émission disparaît de la grille de ce jour : plus d'enregistrement
+    db.x("UPDATE guide SET title='Spéciale fêtes' WHERE station_id='rtl2x' AND title='Les Grosses Têtes'")
+    rec.tick(now)
+    assert not db.one("SELECT 1 FROM recordings WHERE id=?", (r["id"],))
