@@ -235,31 +235,66 @@ class App:
         t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
         return {w for w in re.findall(r"[a-z0-9]+", t) if w not in cls.POD_STOP}
 
-    def podcast_episodes(self, r: dict) -> list[dict]:
-        """Épisodes de podcast qui sont sans doute cette émission, ce jour-là (les plus longs d'abord)."""
+    MONTHS = ["janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre", "decembre"]
+    POD_EXTRA = re.compile(r"best[ -]?of|immanquable|meilleurs? moments?|livre du jour|varietes|extrait|bonus|coup de coeur|bande[ -]annonce|teaser")
+
+    def _ep_date(self, title: str) -> tuple[int, int] | None:
+        import unicodedata
+        t = unicodedata.normalize("NFKD", title or "").encode("ascii", "ignore").decode().lower()
+        m = re.search(r"\b(\d{1,2})(?:er)?\s+(" + "|".join(self.MONTHS) + r")\b", t)
+        if m:
+            return int(m.group(1)), self.MONTHS.index(m.group(2)) + 1
+        m = re.search(r"\b(\d{1,2})[/.](\d{1,2})(?:[/.]\d{2,4})?\b", t)
+        if m and 1 <= int(m.group(2)) <= 12:
+            return int(m.group(1)), int(m.group(2))
+        return None
+
+    def podcast_episodes(self, r: dict) -> list[list[dict]]:
+        """Épisodes de podcast qui sont cette émission, ce jour-là : des groupes à comparer chacun à part
+        (un groupe = un épisode, ou les parties horaires d'un même jour), les plus sûrs d'abord."""
+        import unicodedata
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
         rw = self._words(r["title"])
         if not rw:
             return []
+        tz = ZoneInfo(self.settings().get("timezone") or "Europe/Paris")
+        day = datetime.fromtimestamp(r["start"], tz)
+        rnorm = unicodedata.normalize("NFKD", r["title"]).encode("ascii", "ignore").decode().lower()
         pods = [p for p in self.db.q("SELECT id, title FROM podcasts")
                 if (pw := self._words(p["title"])) and (rw <= pw or pw <= rw)]
-        out = []
+        scored = []
         for p in pods:
             for e in self.db.q("SELECT * FROM episodes WHERE podcast_id=? AND published BETWEEN ? AND ?",
                                (p["id"], r["start"] - 3 * 3600, r["end"] + 48 * 3600)):
-                if e["duration"] and e["duration"] < 8 * 60:
-                    continue  # extrait, bande-annonce
-                if e["duration"] and e["duration"] > (r["end"] - r["start"]) * 1.3 + 600:
-                    continue  # plus long que l'émission : pas le même contenu
-                out.append(dict(e))
-        out.sort(key=lambda e: (-(e["duration"] or 0), abs((e["published"] or 0) - r["end"])))
-        return out[:4]
+                e = dict(e)
+                if e["duration"] and (e["duration"] < 8 * 60 or e["duration"] > (r["end"] - r["start"]) * 1.3 + 600):
+                    continue  # extrait, ou plus long que l'émission
+                t = unicodedata.normalize("NFKD", e["title"] or "").encode("ascii", "ignore").decode().lower()
+                d = self._ep_date(e["title"])
+                if d and d != (day.day, day.month):
+                    continue  # un autre jour
+                pub = datetime.fromtimestamp(e["published"] or 0, tz).date()
+                if not d and (pub - day.date()).days not in (0, 1):
+                    continue
+                extra = bool(self.POD_EXTRA.search(t)) and not self.POD_EXTRA.search(rnorm)
+                score = (3 if d else 0) + (2 if "integrale" in t else 0) + (1 if re.search(r"emission du|journal du", t) else 0) - (4 if extra else 0)
+                e["_extra"] = extra
+                e["_hour"] = bool(re.search(r"\b\d{1,2}h", t))
+                scored.append((score, e))
+        scored.sort(key=lambda x: (-x[0], -(x[1]["duration"] or 0)))
+        groups, hourly = [], []
+        for _, e in scored:
+            (hourly if e["_hour"] and not e["_extra"] else groups).append(e)
+        if hourly:  # parties horaires du même jour : comparées ensemble
+            groups.insert(0, sorted(hourly, key=lambda e: e["published"] or 0)[:4])
+            groups = [g if isinstance(g, list) else [g] for g in groups]
+        else:
+            groups = [[g] for g in groups]
+        return groups[:3]
 
-    def podcast_cuts(self, r: dict, src: Path) -> list[dict] | None:
-        from . import adcut
-        eps = self.podcast_episodes(r)
-        if not eps:
-            return None
-        files, fetched = [], []
+    def _pod_files(self, eps: list[dict], fetched: list[dict]) -> list[Path]:
+        files = []
         for e in eps:
             if e.get("dl") != "done" or not e.get("local_file") or not (self.poddl.root / e["local_file"]).exists():
                 self.poddl.download(e["podcast_id"], e["guid"])
@@ -267,14 +302,42 @@ class App:
                 e = self.db.one("SELECT * FROM episodes WHERE podcast_id=? AND guid=?", (e["podcast_id"], e["guid"])) or e
             if e.get("dl") == "done" and e.get("local_file"):
                 files.append(self.poddl.root / e["local_file"])
+        return files
+
+    def podcast_cuts(self, r: dict, src: Path) -> list[dict] | None:
+        from . import adcut
+        groups = self.podcast_episodes(r)
+        if not groups:
+            return None
+        fetched: list[dict] = []
+        best = None
         try:
-            if not files:
+            FR = None
+            for g in groups:
+                files = self._pod_files(g, fetched)
+                if not files:
+                    continue
+                if FR is None:
+                    FR = adcut.features(adcut.decode(src))
+                cuts, info = adcut.podcast_breaks(FR, [adcut.features(adcut.decode(f)) for f in files])
+                info["episodes"] = [e["title"] for e in g]
+                info["extra"] = any(e["_extra"] for e in g)
+                if best is None or (bool(cuts), info["matched_s"]) > (bool(best[0]), best[1]["matched_s"]):
+                    best = (cuts, info)
+                if cuts and info["cover"] >= 0.8 and not info["extra"]:
+                    break  # le bon épisode : inutile d'essayer les autres
+            if best is None:
                 return None
-            FR = adcut.features(adcut.decode(src))
-            cuts, info = adcut.podcast_breaks(FR, [adcut.features(adcut.decode(f)) for f in files])
-            info["episodes"] = [e["title"] for e in eps]
-            self.db.set(f"podcut:{r['id']}", {"at": time.time(), **info})
-            if cuts and len(self.db.q("SELECT id FROM ad_jingles WHERE station_id=?", (r["station_id"],))) < 6:
+            cuts, info = best
+            inner = sum(c["end"] - c["start"] for c in cuts if c["source"] == "podcast")
+            # prudence : un best-of ou trop de coupures = le podcast est sans doute un montage, pas l'émission entière
+            if cuts and (info["extra"] or inner > 0.3 * (r["end"] - r["start"])):
+                info["doubt"] = "best-of" if info["extra"] else "beaucoup de coupures"
+                for c in cuts:
+                    c["on"] = False
+                    c["source"] += " (à vérifier)"
+            self.db.set(f"podcut:{r['id']}", {"at": time.time(), "v": 2, **info})
+            if cuts and not info.get("doubt") and len(self.db.q("SELECT id FROM ad_jingles WHERE station_id=?", (r["station_id"],))) < 6:
                 for j in adcut.learn_from(src, cuts, self.ad_dir(), r["station_id"]):
                     self.db.x("INSERT INTO ad_jingles(station_id,kind,file,offset,rec_id,created) VALUES(?,?,?,?,?,?)",
                               (r["station_id"], j["kind"], j["file"], j["offset"], r["id"], time.time()))
@@ -291,7 +354,7 @@ class App:
         for r in self.db.q("SELECT * FROM recordings WHERE status='done' AND end>? AND end<? ORDER BY end DESC",
                            (time.time() - 7 * 86400, time.time() - 1800)):
             pc = self.db.get(f"podcut:{r['id']}")
-            if pc and (pc.get("cuts") or pc["at"] > r["end"] + 48 * 3600 or time.time() - pc["at"] < 6 * 3600):
+            if pc and pc.get("v") == 2 and (pc.get("cuts") or pc["at"] > r["end"] + 48 * 3600 or time.time() - pc["at"] < 6 * 3600):
                 continue  # déjà fait, ou réessai plus tard (le bon épisode n'était peut-être pas encore sorti)
             if not (self.recorder.dir / (r["file_orig"] or r["file"] or "x")).exists():
                 continue
@@ -1948,7 +2011,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
                 "editable": bool(r["file_orig"]) or not any(c.get("on") for c in cuts),
                 "jingles": db.q("SELECT id, kind, hits, created FROM ad_jingles WHERE station_id=? ORDER BY created", (r["station_id"],)),
                 "keep_days": core.settings().get("ad_keep_days", 7), "podcast": db.get(f"podcut:{rid}"),
-                "podcast_candidates": [e["title"] for e in core.podcast_episodes(r)]}
+                "podcast_candidates": [e["title"] for g in core.podcast_episodes(r) for e in g]}
 
     def _ad_bg(fn, *args, **kw):
         threading.Thread(target=fn, args=args, kwargs=kw, daemon=True).start()

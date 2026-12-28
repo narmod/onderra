@@ -1296,3 +1296,22 @@ def test_plex_logos(client):
     b = Image.open(io.BytesIO(client.get("/plex/logo/b.png").content)).convert("RGB")
     assert b.getpixel((5, 5)) == (196, 72, 48)
     assert "/plex/logo/a.png" in client.get("/plex/playlist.m3u").text
+
+
+def test_podcast_episodes_same_day_integrale_first(client):
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    db = client.core.db
+    tz = ZoneInfo("Europe/Paris")
+    start = dt.datetime(2026, 12, 21, 15, 30, tzinfo=tz).timestamp()
+    db.x("INSERT INTO stations(id,name,url) VALUES('rtl','RTL','http://x')")
+    db.x("INSERT INTO recordings(station_id,title,start,end,status) VALUES('rtl','Les Grosses Têtes',?,?,'done')", (start, start + 9000))
+    r = db.one("SELECT * FROM recordings ORDER BY id DESC LIMIT 1")
+    db.x("INSERT INTO podcasts(feed_url,title) VALUES('http://f','Les Grosses Têtes')")
+    pid = db.one("SELECT id FROM podcasts")["id"]
+    for g, t, pub, d in [("a", "LIVRE DU JOUR - un auteur", start + 9500, 1200), ("b", "L'INTÉGRALE - Émission du lundi 21 décembre", start + 10000, 7800),
+                         ("c", "L'INTÉGRALE - Le Best of du dimanche 27 décembre", start + 20000, 6000), ("d", "Les immanquables", start + 9800, 3000)]:
+        db.x("INSERT INTO episodes(podcast_id,guid,title,published,duration) VALUES(?,?,?,?,?)", (pid, g, t, pub, d))
+    groups = client.core.podcast_episodes(r)
+    assert [e["title"] for e in groups[0]] == ["L'INTÉGRALE - Émission du lundi 21 décembre"]
+    assert all("27 décembre" not in e["title"] for g in groups for e in g)
