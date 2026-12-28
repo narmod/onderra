@@ -2096,7 +2096,7 @@ def create_app(data: Path | None = None, background: bool = True) -> FastAPI:
         core.recorder.delete(rid)
         return {"ok": True}
 
-    @app.get("/api/recordings/{rid}/audio")
+    @app.api_route("/api/recordings/{rid}/audio", methods=["GET", "HEAD"])
     def rec_audio(rid: int, token: str | None = None, orig: bool = False):
         r = db.one("SELECT file, file_orig, title FROM recordings WHERE id=? AND status='done'", (rid,))
         if not r:

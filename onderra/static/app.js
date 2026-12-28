@@ -544,11 +544,18 @@ const P = {
       const src = abs(art || c.art);
       ms.metadata = new MediaMetadata({ ...m, artwork: [96, 192, 256, 512].map((n) => ({ src, sizes: `${n}x${n}` })) });
     }
-    ms.playbackState = audio().paused ? "paused" : "playing";
-    const a = audio();
+    const a = audio(), st = a.paused ? "paused" : "playing";
+    if (st !== this.msState) { this.msState = st; ms.playbackState = st; }
+    // iPhone : redonner la position à l'écran verrouillé chaque seconde fait accrocher le son.
+    // On ne la donne que si elle a changé autrement qu'en avançant normalement (lecture, pause, saut, vitesse).
     if (!live && a.duration && isFinite(a.duration) && ms.setPositionState) {
-      try { ms.setPositionState({ duration: a.duration, position: Math.min(a.currentTime, a.duration), playbackRate: a.playbackRate || 1 }); } catch (_) {}
-    }
+      const rate = a.playbackRate || 1, t = now(), p = this.msPos;
+      const expected = p ? p.pos + (p.st === "playing" ? (t - p.at) * p.rate : 0) : -1;
+      if (!p || p.dur !== a.duration || p.rate !== rate || p.st !== st || Math.abs(expected - a.currentTime) > 2) {
+        this.msPos = { pos: a.currentTime, at: t, rate, st, dur: a.duration };
+        try { ms.setPositionState({ duration: a.duration, position: Math.min(a.currentTime, a.duration), playbackRate: rate }); } catch (_) {}
+      }
+    } else this.msPos = null;
   },
 
   range() {
