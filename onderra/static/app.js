@@ -1110,10 +1110,18 @@ let viewTimer = null;
 // position de défilement gardée par page : on retrouve sa place en revenant en arrière
 const SCROLL = {};
 let routeKey = null;
+// deux pages par onglet : Mes émissions = enregistrements + podcasts, Chercher = radios + tout
+const PAGE_TABS = { library: [["#/library", "Enregistrements"], ["#/podcasts", "Podcasts"]], explore: [["#/explore", "Trouver des radios"], ["#/search", "Chercher partout"]] };
+function pageTabs(v, name) {
+  const grp = { library: "library", podcasts: "library", explore: "explore", search: "explore" }[name];
+  if (!grp || $(".pagetabs", v)) return;
+  const cur = "#/" + name;
+  v.insertAdjacentHTML("afterbegin", `<nav class="pagetabs seg" aria-label="Rubriques">${PAGE_TABS[grp].map(([h, l]) => `<a href="${h}" class="${h === cur ? "on" : ""}" ${h === cur ? 'aria-current="page"' : ""}>${l}</a>`).join("")}</nav>`);
+}
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [name, arg] = h.split("/");
-  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "podcasts", podcast: "podcasts", library: "library", station: "guide", admin: "", search: "search", poste: "listen" }[name] ?? "listen";
+  const tab = { "": "listen", guide: "guide", explore: "explore", podcasts: "library", podcast: "library", library: "library", station: "guide", admin: "", search: "explore", poste: "listen" }[name] ?? "listen";
   $$("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
   $("#btn-search").classList.toggle("on", tab === "search");
   clearInterval(viewTimer);
@@ -1129,7 +1137,7 @@ function route() {
   const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin, search: views.search, poste: views.poste }[name] || views.listen;
   return fn(v, arg ? decodeURIComponent(arg) : undefined)
     .catch((e) => { v.innerHTML = e.offline ? offlinePage() : `<div class="empty"><b>Oups</b>${esc(e.message)}</div>`; })
-    .finally(() => { v.style.minHeight = ""; if (!same && target) requestAnimationFrame(() => window.scrollTo(0, target)); NAV.restoreSoon(); });
+    .finally(() => { v.style.minHeight = ""; pageTabs(v, name); if (!same && target) requestAnimationFrame(() => window.scrollTo(0, target)); NAV.restoreSoon(); });
 }
 
 // garde-fou : la clé enregistre une autre fréquence
@@ -1275,75 +1283,115 @@ function recStrip(recs) {
   return `<section class="section recstrip"><div class="section-head"><h2>${live.length ? `Enregistrement${live.length > 1 ? "s" : ""} en cours` : "Enregistrements à venir"}</h2><a class="link" href="#/library">Mes émissions ›</a></div>
     <div class="reclist">${[...live, ...soon].map(row).join("")}</div></section>`;
 }
+// ---- accueil en rangées (disposition A) : ce qui compte maintenant en grand, puis des rangées qu'on fait défiler
+function tile({ art, title, sub, attrs, badge = "", pct = 0, round = false, cls = "" }) {
+  return `<button class="tile ${cls}" ${attrs}><span class="tile-art ${round ? "round" : ""}">${art}${badge}${pct ? `<i class="tile-bar"><i style="width:${pct}%"></i></i>` : ""}</span>
+    <b class="tile-t">${title}</b>${sub ? `<small class="tile-s">${sub}</small>` : ""}</button>`;
+}
+const artImg = (url, name) => url ? `<span class="ta img" style="background-image:url('${esc(url)}')"></span>` : `<span class="ta" style="${tint(name)}">${initials(name)}</span>`;
+function rail(title, items, more = "") {
+  if (!items.length) return "";
+  return `<section class="rail-sec"><div class="rail-head"><h2>${title}</h2>${more}</div><div class="rail">${items.join("")}</div></section>`;
+}
+function stTile(st) {
+  const on = st.on_air, playing = P.cur && P.cur.id === st.id && !audio().paused;
+  const pct = on && on.end > on.start ? Math.min(100, ((now() - on.start) / (on.end - on.start)) * 100) : 0;
+  const rec = S.recNow && S.recNow.has(st.id);
+  return tile({ art: artImg(st.art || st.logo || st.favicon, st.name), cls: playing ? "playing" : "",
+    title: `${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}${esc(st.name)}`,
+    sub: esc(on ? on.title : st.now_playing ? "♪ " + st.now_playing.title : "En direct"),
+    attrs: `data-play="${esc(st.id)}" aria-label="Écouter ${esc(st.name)}${on ? ", " + esc(on.title) : ""}"`,
+    badge: rec ? '<span class="tile-badge rec">● REC</span>' : "", pct });
+}
 views.listen = async (v) => {
-  const [all, guide, resume, recs, lis] = await Promise.all([api("stations?hidden=true"), api("guide").catch(() => ({ stations: [] })), api("progress/recent").catch(() => []), api("recordings").catch(() => []), api("listen").catch(() => null)]);
-  S.stations = all;
-  LISTEN.data = lis;
-  const strip = recStrip(recs);
+  const [all, guide, resume, recs, lis, eps] = await Promise.all([api("stations?hidden=true"), api("guide").catch(() => ({ stations: [] })), api("progress/recent").catch(() => []),
+    api("recordings").catch(() => []), api("listen").catch(() => null), api("episodes/latest?limit=12").catch(() => [])]);
+  S.stations = all; LISTEN.data = lis;
+  recStrip(recs); // met à jour S.recNow
   const stations = all.filter((s) => !s.hidden), hidden = all.filter((s) => s.hidden);
-  const h = new Date().getHours();
-  const hello = h < 5 ? "Bonne nuit" : h < 12 ? "Bonjour" : h < 18 ? "Bon après-midi" : "Bonsoir";
-  const date = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
   if (!stations.length) {
-    v.innerHTML = `<div class="phead"><h1>${hello}</h1><p class="muted">${date}</p></div>
-      <div class="empty"><b>Vos radios, sans pub</b>Cherchez vos stations dans l'annuaire mondial (plus de 50 000 radios), puis ajoutez-les en favori.
-      <div class="row" style="justify-content:center;margin-top:16px"><a class="btn" href="#/explore">Trouver des radios</a></div></div>
-      ${hidden.length ? `<p class="muted hid-note">Radios masquées : ${hidden.map((s) => `<button class="link" data-stsettings="${esc(s.id)}">${esc(s.name)}</button>`).join(", ")}</p>` : ""}`;
+    v.innerHTML = `<div class="empty"><b>Vos radios, sans pub</b>Cherchez vos stations dans l'annuaire mondial (plus de 50 000 radios), puis ajoutez-les en favori.
+      <div class="row" style="justify-content:center;margin-top:16px"><a class="btn" href="#/explore">Trouver des radios</a></div></div>`;
     return;
   }
+  const t = now();
+  const live = recs.filter((r) => r.status === "recording");
+  // en grand : ce qu'on écoute, sinon un enregistrement en cours, sinon la dernière radio écoutée
   const last = [...stations].sort((a, b) => (b.last_played || 0) - (a.last_played || 0))[0];
-  const heroSt = P.isLive() ? stations.find((s) => s.id === P.cur.id) || last : last;
+  const recSt = live.length ? stations.find((s) => s.id === live[0].station_id) : null;
+  const heroSt = (P.isLive() && stations.find((s) => s.id === P.cur.id)) || recSt || last;
+  const heroRec = live.find((r) => r.station_id === heroSt.id);
   const on = heroSt.on_air;
-  const upcoming = [];
-  for (const g of guide.stations) for (const it of g.items) {
-    if (it.start > now() && it.start < now() + 12 * 3600 && (it.kind === "mine" || it.favorite)) upcoming.push({ ...it, station: g.station });
-  }
-  upcoming.sort((a, b) => a.start - b.start);
-  if (HOME.scope === "all") api("onair").then((l) => { HOME.onair = l; const g = $("[data-homegrid]", v); if (g && HOME.scope === "all") g.innerHTML = onairHtml(); }).catch(() => {});
-  const grid = () => { const l = sortHome(stations); return HOME.mode === "cards" ? `<div class="nowgrid">${l.map(nowCard).join("")}</div>` : `<div class="grid">${l.map(stationCard).join("")}</div>`; };
-  const heroG = guide.stations.find((g) => g.station.id === heroSt.id);
-  const heroNext = heroG ? heroG.items.filter((it) => it.start >= now() - 60).slice(0, 4) : [];
-  const side = resume.length || upcoming.length || earsBox(lis);
-  v.innerHTML = `<div class="phead phead-row"><div><h1>${hello}</h1><p class="muted">${date}</p></div>
-    <a class="poste-btn" href="#/poste" aria-label="Mode Poste radio : zapper sur la FM et le DAB+"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2.5"/><path d="M7 8l9-5"/><circle cx="15.5" cy="14" r="3"/><path d="M6.5 12.5h4M6.5 15.5h4"/></svg><span>Poste</span></a></div>
-    <div data-recstrip>${strip}</div>
-    <div class="homewrap ${side ? "two" : ""}"><div class="hmain">
-    <div class="hero">${on && on.image ? `<div class="logo img show" style="background-image:url('${esc(on.image)}')"><span class="mini-logo" style="background-image:url('${esc(heroSt.art || "")}')"></span></div>` : logo(heroSt)}<div style="min-width:0">
-      <div class="k">${P.isLive() && P.cur.id === heroSt.id ? "En écoute" : "Reprendre"}</div>
-      <h3>${esc(on ? on.title : heroSt.name)}</h3>
-      <p>${esc(on ? heroSt.name + " · " + hm(on.start) + "–" + hm(on.end) : heroSt.now_playing ? "♪ " + heroSt.now_playing.title : "En direct")}</p>
-      ${on && on.hosts ? `<p class="muted">avec ${esc(on.hosts)}</p>` : ""}
+  const listening = P.isLive() && P.cur.id === heroSt.id;
+  const fromStart = heroRec ? heroRec.start : on && heroSt.buffer?.first && heroSt.buffer.first <= on.start ? on.start : 0;
+  const hero = `<section class="hhero" style="${on && on.image ? "" : tint(heroSt.name)}">
+    ${on && on.image ? `<div class="hhero-bg" style="background-image:url('${esc(on.image)}')"></div>` : ""}
+    ${logo(heroSt, "hhero-logo")}
+    <div class="hhero-txt"><div class="hhero-k">${heroRec ? '<span class="tile-badge rec">● En direct · enregistre</span>' : listening ? "En écoute" : "Reprendre"}</div>
+      <h1>${esc(on ? on.title : heroSt.name)}</h1>
+      <p>${on ? `${esc(heroSt.name)} · ${hm(on.start)} – ${hm(on.end)}${on.hosts ? " · " + esc(on.hosts) : ""}` : heroSt.now_playing ? "♪ " + esc(heroSt.now_playing.title) : "En direct"}</p>
       ${heroSt.next_show ? `<p class="muted">Ensuite ${hm(heroSt.next_show.start)} · ${esc(heroSt.next_show.title)}</p>` : ""}
-      <div class="row"><button class="btn small" data-play="${esc(heroSt.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
-      ${on && heroSt.buffer?.first && heroSt.buffer.first <= on.start ? `<button class="btn ghost small" data-play-at="${esc(heroSt.id)}" data-at="${on.start}">⤺ Depuis le début</button>` : ""}</div>
-    </div>
-    ${heroNext.length ? `<div class="hero-next"><div class="k">Ensuite sur ${esc(heroSt.name)}</div>${heroNext.map((it) => `<button class="hn" data-prog='${esc(JSON.stringify({ station: heroSt.id, start: it.start, end: it.end, title: it.title, subtitle: it.subtitle, hosts: it.hosts || null, description: it.description || null, image: it.image || null, show_id: it.show_id || null }))}'>
-      <span class="t">${hm(it.start)}</span><span class="n">${esc(it.title)}${it.record ? ' <span class="recdot sm"></span>' : ""}</span></button>`).join("")}
-      <a class="link" href="#/station/${encodeURIComponent(heroSt.id)}">Toute la grille ›</a></div>` : ""}</div>
-    <section class="section"><div class="section-head"><div class="seg scope-seg"><button class="${HOME.scope === "fav" ? "on" : ""}" data-hscope="fav">Mes favoris</button><button class="${HOME.scope === "all" ? "on" : ""}" data-hscope="all">Tout ce qui passe</button></div>
-      <div class="row" style="gap:10px"><select class="homesort ${HOME.scope === "all" ? "hidden" : ""}" data-homesort aria-label="Ordre des radios">${Object.entries(HOME_SORTS).map(([k, l]) => `<option value="${k}" ${HOME.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select><div class="seg small-seg"><button class="${HOME.mode === "cards" ? "on" : ""}" data-homemode="cards" aria-label="Grandes cartes">▦</button><button class="${HOME.mode === "list" ? "on" : ""}" data-homemode="list" aria-label="Petites cartes">▤</button></div>
-      <a class="link" href="#/explore">+ Ajouter</a></div></div>
-      <div data-homegrid>${HOME.scope === "all" ? onairHtml() : grid()}</div>
-      ${hidden.length ? `<p class="muted hid-note">${hidden.length} radio${hidden.length > 1 ? "s" : ""} masquée${hidden.length > 1 ? "s" : ""} : ${hidden.map((s) => `<button class="link" data-stsettings="${esc(s.id)}">${esc(s.name)}</button>`).join(", ")}</p>` : ""}</section>
-    </div><aside class="hside"><div data-ears>${earsBox(lis)}</div>
-    ${resume.length ? `<section class="section"><div class="section-head"><h2>Reprendre l'écoute</h2><span class="muted small">sur tous vos appareils</span></div>
-      <div class="list">${resume.slice(0, 4).map(resumeRow).join("")}</div></section>` : ""}
-    ${upcoming.length ? `<section class="section"><div class="section-head"><h2>Bientôt</h2><a class="link" href="#/guide">Grilles</a></div>
-      <div class="list">${upcoming.slice(0, 6).map((u) => `<div class="item">${logo(u.station, "thumb")}<div class="txt"><b>${esc(u.title)}</b>
-      <small>${esc(u.station.name)} · ${hm(u.start)}–${hm(u.end)}${u.record ? " · ⏺ enregistrée" : u.favorite ? " · préchargée" : ""}</small></div>
-      <div class="side">${dayLabel(u.start) === "aujourd'hui" ? "dans " + human(u.start - now()) : dayLabel(u.start)}</div></div>`).join("")}</div></section>` : ""}</aside></div>`;
+      <div class="hhero-acts"><button class="btn" data-play="${esc(heroSt.id)}">${ICON.play.replace("<svg", '<svg style="fill:currentColor;stroke:none;width:16px;height:16px"')} Écouter</button>
+      ${fromStart ? `<button class="btn ghost" data-play-at="${esc(heroSt.id)}" data-at="${fromStart}">⤺ Depuis le début</button>` : ""}
+      <a class="btn ghost" href="#/station/${encodeURIComponent(heroSt.id)}">Grille</a></div></div></section>`;
+  // enregistrements en cours ou qui démarrent bientôt (hors celui du haut)
+  const recRail = recs.filter((r) => r !== heroRec && (r.status === "recording" || r.status === "exporting" || (r.status === "scheduled" && r.start > t && r.start - t < 3600))).map((r) => {
+    const st = S.stations.find((x) => x.id === r.station_id) || { id: r.station_id, name: r.station_name, logo: r.logo };
+    const on2 = r.status === "recording";
+    return tile({ art: artImg(st.art || st.logo || st.favicon, st.name), title: esc(r.title),
+      sub: on2 ? `${esc(st.name)} · encore ${human(r.end - t)}` : r.status === "exporting" ? "Finalisation…" : `${esc(st.name)} · dans ${human(r.start - t)}`,
+      attrs: on2 ? `data-play="${esc(st.id)}"` : `data-recmenu="${r.id}"`, badge: on2 ? '<span class="tile-badge rec">● REC</span>' : "",
+      pct: on2 ? ((t - r.start) / (r.end - r.start)) * 100 : 0 });
+  });
+  S.recs = Object.fromEntries(recs.map((r) => [r.id, r]));
+  const radios = HOME.scope === "all" ? [] : sortHome(stations).map(stTile);
+  radios.push(`<a class="tile add" href="#/explore"><span class="tile-art"><span class="ta plus">＋</span></span><b class="tile-t">Ajouter</b><small class="tile-s">une radio</small></a>`);
+  radios.push(`<a class="tile add" href="#/poste"><span class="tile-art"><span class="ta plus">📻</span></span><b class="tile-t">Poste</b><small class="tile-s">FM et DAB+</small></a>`);
+  const scope = `<div class="seg scope-seg"><button class="${HOME.scope === "fav" ? "on" : ""}" data-hscope="fav">Mes radios</button><button class="${HOME.scope === "all" ? "on" : ""}" data-hscope="all">Tout ce qui passe</button></div>`;
+  const resumeT = resume.slice(0, 10).map((p) => { const m = p.meta || {}; return tile({ art: artImg(m.art, m.title), title: esc(m.title || ""), sub: esc(m.sub || "") + (p.duration ? ` · reste ${human(p.duration - p.position)}` : ""),
+    pct: p.duration ? (p.position / p.duration) * 100 : 0,
+    attrs: `data-resume='${esc(JSON.stringify({ kind: m.kind || "episode", url: m.url, title: m.title, sub: m.sub, art: m.art, key: p.item, position: p.position, duration: p.duration }))}'` }); });
+  const recent = recs.filter((r) => r.status === "done").sort((a, b) => b.end - a.end).slice(0, 12).map((r) => {
+    const st = S.stations.find((x) => x.id === r.station_id) || { name: r.station_name };
+    const pr = r.progress, fresh = !pr;
+    return tile({ art: artImg(st.art || r.logo || r.favicon, st.name), title: esc(r.title), sub: `${esc(r.station_name || "")} · ${dayLabel(r.start)}${r.ads_summary && r.ads_summary.count ? " · sans pub" : ""}`,
+      attrs: `data-recplay='${esc(JSON.stringify(recItem(r)))}'`, badge: fresh ? '<span class="tile-badge new">nouveau</span>' : pr.done ? '<span class="tile-badge">écouté</span>' : "",
+      pct: pr && !pr.done && pr.duration ? (pr.position / pr.duration) * 100 : 0 });
+  });
+  const pods = (eps || []).slice(0, 12).map((e) => {
+    const img = e.image || e.podcast_image, url = e.dl === "done" ? `api/podcasts/${e.podcast_id}/audio?guid=${encodeURIComponent(e.guid)}` : e.audio_url, pr = e.progress;
+    return tile({ art: artImg(img, e.podcast_title), title: esc(e.title), sub: esc(e.podcast_title || ""), pct: pr && pr.duration ? (pr.position / pr.duration) * 100 : 0,
+      attrs: `data-episode='${esc(JSON.stringify({ url, title: e.title, sub: e.podcast_title || "", art: img, key: `ep:${e.podcast_id}:${e.guid}`, position: pr ? pr.position : 0, duration: e.duration || (pr && pr.duration) }))}'` });
+  });
+  const upcoming = [];
+  for (const g of guide.stations) for (const it of g.items) if (it.start > t && it.start < t + 12 * 3600 && (it.kind === "mine" || it.favorite)) upcoming.push({ ...it, station: g.station });
+  upcoming.sort((a, b) => a.start - b.start);
+  const soon = upcoming.slice(0, 10).map((u) => tile({ art: artImg(u.image || u.station.art || u.station.logo, u.station.name), title: esc(u.title),
+    sub: `${esc(u.station.name)} · ${dayLabel(u.start) === "aujourd'hui" ? hm(u.start) : dayLabel(u.start) + " " + hm(u.start)}`, badge: u.record ? '<span class="tile-badge rec">⏺ auto</span>' : "",
+    attrs: `data-prog='${esc(JSON.stringify({ station: u.station.id, start: u.start, end: u.end, title: u.title, subtitle: u.subtitle, hosts: u.hosts || null, description: u.description || null, image: u.image || null, show_id: u.show_id || null }))}'` }));
+  const others = lis ? lis.listeners.filter((l) => l.client !== CID) : [];
+  v.innerHTML = `<div class="home2">${hero}
+    ${rail("En cours d'enregistrement", recRail, '<a class="link" href="#/library">Mes émissions ›</a>')}
+    <section class="rail-sec"><div class="rail-head">${scope}<a class="link" href="#/guide">Grilles ›</a></div>
+      <div data-homegrid>${HOME.scope === "all" ? onairHtml() : `<div class="rail">${radios.join("")}</div>`}</div></section>
+    ${rail("Reprendre l'écoute", resumeT)}
+    ${rail("Enregistré pour vous", recent, '<a class="link" href="#/library">Tout voir ›</a>')}
+    ${rail("Nouveaux épisodes", pods, '<a class="link" href="#/library">Podcasts ›</a>')}
+    ${rail("Bientôt", soon, '<a class="link" href="#/guide">Grilles ›</a>')}
+    ${others.length ? `<div data-ears>${earsBox(lis)}</div>` : ""}
+    ${hidden.length ? `<p class="muted hid-note">${hidden.length} radio${hidden.length > 1 ? "s" : ""} masquée${hidden.length > 1 ? "s" : ""} : ${hidden.map((s) => `<button class="link" data-stsettings="${esc(s.id)}">${esc(s.name)}</button>`).join(", ")}</p>` : ""}</div>`;
+  if (HOME.scope === "all") api("onair").then((l) => { HOME.onair = l; const g = $("[data-homegrid]", v); if (g && HOME.scope === "all") g.innerHTML = onairHtml(); }).catch(() => {});
   viewTimer = setInterval(async () => {
     if (location.hash.replace(/^#\/?/, "") !== "" || document.hidden) return;
+    // on ne rafraîchit que le contenu des vignettes de radios, sans toucher à la sélection
     try {
       const fresh = await api("stations?hidden=true"); S.stations = fresh;
-      stations.splice(0, stations.length, ...fresh.filter((s) => !s.hidden));
-      const rs = await api("recordings").catch(() => null);
-      const ls = await api("listen").catch(() => null);
-      if (ls) { LISTEN.data = ls; const e = $("[data-ears]", v); if (e) e.innerHTML = earsBox(ls); }
-      if (rs) { const box = $("[data-recstrip]", v); if (box) box.innerHTML = recStrip(rs); }
-      if (HOME.scope === "all") HOME.onair = await api("onair").catch(() => HOME.onair);
-      const g = $("[data-homegrid]", v);
-      if (g && !(HOME.scope === "all" && document.activeElement && document.activeElement.matches("[data-hq]"))) g.innerHTML = HOME.scope === "all" ? onairHtml() : grid();
+      for (const st of fresh) {
+        const b = $(`.tile[data-play="${CSS.escape(st.id)}"]`, v); if (!b || st.hidden) continue;
+        const on2 = st.on_air, s = $(".tile-s", b); if (s) s.textContent = on2 ? on2.title : st.now_playing ? "♪ " + st.now_playing.title : "En direct";
+        const bar = $(".tile-bar i", b); if (bar && on2 && on2.end > on2.start) bar.style.width = Math.min(100, ((now() - on2.start) / (on2.end - on2.start)) * 100) + "%";
+      }
+      if (HOME.scope === "all" && !(document.activeElement && document.activeElement.matches("[data-hq]"))) { HOME.onair = await api("onair").catch(() => HOME.onair); const g = $("[data-homegrid]", v); if (g) g.innerHTML = onairHtml(); }
     } catch (_) {}
   }, 30000);
 };
@@ -3101,7 +3149,12 @@ const NAV = {
     const horiz = dir === "left" || dir === "right";
     let next;
     if (this.layer() || inBar(cur)) next = pick(all, horiz) || (horiz ? null : pick(all, false));
-    else next = pick(all.filter((el) => !inBar(el)), horiz) || (horiz ? null : pick(all.filter(inBar), false));
+    else {
+      const page = all.filter((el) => !inBar(el));
+      // d'une vignette à l'autre en montant ou descendant, sans s'arrêter sur les liens des titres de rangées
+      const tiles = !horiz && cur.classList.contains("tile") ? this.nextRow(cur, page.filter((el) => el.classList.contains("tile")), dir) : null;
+      next = tiles || pick(page, horiz) || (horiz ? null : pick(all.filter(inBar), false));
+    }
     if (!next) {
       // rien plus bas : on fait défiler pour lire la suite
       if (!this.layer() && (dir === "down" || dir === "up")) window.scrollBy({ top: (dir === "down" ? 1 : -1) * innerHeight * 0.4, behavior: "smooth" });
@@ -3122,6 +3175,17 @@ const NAV = {
     bottom -= 8;
     if (r.bottom > bottom) window.scrollBy({ top: r.bottom - bottom + 16, behavior: "smooth" });
     else if (r.top < top) window.scrollBy({ top: r.top - top - 16, behavior: "smooth" });
+  },
+  // rangée suivante d'abord (jamais en sauter une), puis la vignette la plus proche dans cette rangée
+  nextRow(cur, tiles, dir) {
+    const c = cur.getBoundingClientRect(), cx = (c.left + c.right) / 2;
+    const cand = tiles.filter((el) => { const r = el.getBoundingClientRect(); return dir === "down" ? r.top > c.bottom - 2 : r.bottom < c.top + 2; });
+    if (!cand.length) return null;
+    const rowY = (el) => el.getBoundingClientRect().top;
+    const target = dir === "down" ? Math.min(...cand.map(rowY)) : Math.max(...cand.map(rowY));
+    const row = cand.filter((el) => Math.abs(rowY(el) - target) < 24);
+    // dans la nouvelle rangée, la vignette visible la plus proche de la colonne actuelle
+    return row.sort((a, b) => { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return Math.abs((ra.left + ra.right) / 2 - cx) - Math.abs((rb.left + rb.right) / 2 - cx); })[0];
   },
   go(el) {
     // une liste qui défile de côté (filtres, zapping) suit la sélection, sans toucher au défilement de la page
