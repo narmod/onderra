@@ -787,8 +787,26 @@ async function sourcePicker(id) {
 
 // ------------------------------------------------------------------ lecteur : ouverture, actions
 function zapStations() { return (S.stations || []).filter((s) => s.favorite && !s.hidden); }
-function openPlayer() { renderStage(); $("#player").classList.add("open"); $("#player").setAttribute("aria-hidden", "false"); }
-function closePlayer() { $("#player").classList.remove("open"); $("#player").setAttribute("aria-hidden", "true"); }
+// le grand lecteur et les fenêtres du bas comptent comme une page : la touche Retour (télécommande, Android) les ferme
+function pushLayer(kind) { if (!(history.state && history.state.layer === kind)) history.pushState({ layer: kind }, "", location.href); }
+function popLayer(kind) {
+  // après coup : si on vient de changer de page ou de rouvrir une fenêtre, on ne touche pas à l'historique
+  setTimeout(() => {
+    const still = kind === "sheet" ? $("#sheet").classList.contains("open") : $("#player").classList.contains("open");
+    if (!still && history.state && history.state.layer === kind) { LAYER_POP = true; history.back(); }
+  }, 0);
+}
+let LAYER_POP = false;
+function openPlayer() {
+  renderStage(); $("#player").classList.add("open"); $("#player").setAttribute("aria-hidden", "false"); pushLayer("player");
+  if (!document.activeElement || document.activeElement === document.body || !$("#player").contains(document.activeElement)) setTimeout(() => { const b = $("#player [data-act=play]"); if (b) b.focus({ preventScroll: true }); }, 50);
+}
+function closePlayer(fromBack = false) {
+  const was = $("#player").classList.contains("open");
+  $("#player").classList.remove("open"); $("#player").setAttribute("aria-hidden", "true");
+  if (was && !fromBack) popLayer("player");
+  if (was && $("#player").contains(document.activeElement)) document.activeElement.blur();
+}
 
 async function playerAction(act) {
   const c = P.cur;
@@ -2708,11 +2726,16 @@ let sheetHandler = null;
 function sheet(html, onAct, onMount) {
   const el = $("#sheet"), card = $(".sheet-card", el);
   card.innerHTML = html; sheetHandler = onAct;
+  const wasOpen = el.classList.contains("open");
   el.classList.add("open"); el.setAttribute("aria-hidden", "false");
+  if (!wasOpen) pushLayer("sheet");
   if (onMount) onMount(card);
+  setTimeout(() => { const f = card.querySelector("button:not([disabled]),a[href],input,select"); if (f && !card.contains(document.activeElement)) f.focus({ preventScroll: true }); }, 60);
 }
-function closeSheet() {
-  const el = $("#sheet"); el.classList.remove("open"); el.setAttribute("aria-hidden", "true"); sheetHandler = null;
+function closeSheet(fromBack = false) {
+  const el = $("#sheet"); const was = el.classList.contains("open");
+  el.classList.remove("open"); el.setAttribute("aria-hidden", "true"); sheetHandler = null;
+  if (was && !fromBack) popLayer("sheet");
   if (S.loginReject) { const r = S.loginReject; S.loginReject = null; r(new Error("Connexion administrateur annulée")); }
 }
 
@@ -2921,13 +2944,47 @@ function bind() {
   }
   bindTimeline();
   window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); S.installEvt = e; });
+  window.addEventListener("popstate", () => {
+    if (LAYER_POP) { LAYER_POP = false; return; }
+    // Retour : on ferme d'abord la fenêtre du bas, puis le grand lecteur, avant de quitter la page
+    if ($("#sheet").classList.contains("open")) { closeSheet(true); if ($("#player").classList.contains("open")) pushLayer("player"); return; }
+    if ($("#player").classList.contains("open")) { closePlayer(true); return; }
+  });
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input,select,textarea")) return;
+    const back = e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 461 || e.keyCode === 10009;
+    if (back) {
+      if ($("#sheet").classList.contains("open")) { e.preventDefault(); closeSheet(); return; }
+      if ($("#player").classList.contains("open")) { e.preventDefault(); closePlayer(); return; }
+      return;
+    }
+    const arrow = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key);
+    const free = !document.activeElement || document.activeElement === document.body;
+    const player = $("#player").classList.contains("open"), sheetOpen = $("#sheet").classList.contains("open");
+    // télécommande : première flèche = sur « Écouter » / « Direct », jamais sur « Arrêter »
+    if (arrow && free && !player && !sheetOpen) {
+      const first = $("#view .recstrip [data-play]") || $("#view .hero [data-play]") || $("#view button, #view a[href]");
+      if (first) { e.preventDefault(); first.focus(); return; }
+    }
+    if (!free && arrow) return; // un bouton a la main : les flèches déplacent la sélection
     if (e.code === "Space") { e.preventDefault(); P.toggle(); }
     if (e.key === "ArrowLeft") P.jump(-30);
     if (e.key === "ArrowRight") P.jump(30);
-    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && $("#player").classList.contains("open")) { e.preventDefault(); P.zapFav(e.key === "ArrowDown" ? 1 : -1); }
-    if (e.key === "Escape") { closeSheet(); closePlayer(); }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && player) { e.preventDefault(); P.zapFav(e.key === "ArrowDown" ? 1 : -1); }
+  });
+  // la sélection reste visible : ni sous la barre du haut, ni sous les onglets et le mini-lecteur en bas
+  document.addEventListener("focusin", (e) => {
+    const el = e.target; if (!el || !el.getBoundingClientRect || el.closest("#player,#sheet")) return;
+    const r = el.getBoundingClientRect();
+    const top = ($(".top") ? $(".top").getBoundingClientRect().bottom : 0) + 8;
+    let bottom = innerHeight;
+    for (const sel of ["#tabs", ".mini", "#together-bar"]) {
+      const b = $(sel); if (!b || b.offsetParent === null) continue;
+      const br = b.getBoundingClientRect(); if (br.top > innerHeight / 2) bottom = Math.min(bottom, br.top);
+    }
+    bottom -= 8;
+    if (r.bottom > bottom) window.scrollBy({ top: r.bottom - bottom + 16, behavior: "smooth" });
+    else if (r.top < top) window.scrollBy({ top: r.top - top - 16, behavior: "smooth" });
   });
 }
 function confirmDelete(b) {
