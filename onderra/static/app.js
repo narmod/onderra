@@ -798,7 +798,7 @@ function popLayer(kind) {
 }
 let LAYER_POP = false;
 function openPlayer() {
-  renderStage(); $("#player").classList.add("open"); $("#player").setAttribute("aria-hidden", "false"); pushLayer("player");
+  renderStage(); $("#player").classList.add("open"); $("#player").setAttribute("aria-hidden", "false"); pushLayer("player"); NAV.layers();
   if (!document.activeElement || document.activeElement === document.body || !$("#player").contains(document.activeElement)) setTimeout(() => { const b = $("#player [data-act=play]"); if (b) b.focus({ preventScroll: true }); }, 50);
 }
 function closePlayer(fromBack = false) {
@@ -806,6 +806,7 @@ function closePlayer(fromBack = false) {
   $("#player").classList.remove("open"); $("#player").setAttribute("aria-hidden", "true");
   if (was && !fromBack) popLayer("player");
   if (was && $("#player").contains(document.activeElement)) document.activeElement.blur();
+  NAV.layers(); if (was) NAV.restoreSoon();
 }
 
 async function playerAction(act) {
@@ -1128,7 +1129,7 @@ function route() {
   const fn = { "": views.listen, guide: views.guide, explore: views.explore, podcasts: views.podcasts, podcast: views.podcast, library: views.library, station: views.station, admin: views.admin, search: views.search, poste: views.poste }[name] || views.listen;
   return fn(v, arg ? decodeURIComponent(arg) : undefined)
     .catch((e) => { v.innerHTML = e.offline ? offlinePage() : `<div class="empty"><b>Oups</b>${esc(e.message)}</div>`; })
-    .finally(() => { v.style.minHeight = ""; if (!same && target) requestAnimationFrame(() => window.scrollTo(0, target)); });
+    .finally(() => { v.style.minHeight = ""; if (!same && target) requestAnimationFrame(() => window.scrollTo(0, target)); NAV.restoreSoon(); });
 }
 
 // garde-fou : la clé enregistre une autre fréquence
@@ -2728,7 +2729,8 @@ function sheet(html, onAct, onMount) {
   card.innerHTML = html; sheetHandler = onAct;
   const wasOpen = el.classList.contains("open");
   el.classList.add("open"); el.setAttribute("aria-hidden", "false");
-  if (!wasOpen) pushLayer("sheet");
+  if (!wasOpen) { pushLayer("sheet"); NAV.opener = document.activeElement !== document.body ? document.activeElement : null; }
+  NAV.layers();
   if (onMount) onMount(card);
   setTimeout(() => { const f = card.querySelector("button:not([disabled]),a[href],input,select"); if (f && !card.contains(document.activeElement)) f.focus({ preventScroll: true }); }, 60);
 }
@@ -2736,6 +2738,8 @@ function closeSheet(fromBack = false) {
   const el = $("#sheet"); const was = el.classList.contains("open");
   el.classList.remove("open"); el.setAttribute("aria-hidden", "true"); sheetHandler = null;
   if (was && !fromBack) popLayer("sheet");
+  NAV.layers();
+  if (was) { const o = NAV.opener; NAV.opener = null; if (o && o.isConnected && !o.closest("[inert]")) { o.focus({ preventScroll: true }); setTimeout(() => NAV.reveal(o), 400); } else NAV.restoreSoon(); }
   if (S.loginReject) { const r = S.loginReject; S.loginReject = null; r(new Error("Connexion administrateur annulée")); }
 }
 
@@ -2950,46 +2954,17 @@ function bind() {
     if ($("#sheet").classList.contains("open")) { closeSheet(true); if ($("#player").classList.contains("open")) pushLayer("player"); return; }
     if ($("#player").classList.contains("open")) { closePlayer(true); return; }
   });
-  document.addEventListener("keydown", (e) => {
-    if (e.target.closest("input,select,textarea")) return;
-    const back = e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || e.keyCode === 461 || e.keyCode === 10009;
-    if (back) {
-      if ($("#sheet").classList.contains("open")) { e.preventDefault(); closeSheet(); return; }
-      if ($("#player").classList.contains("open")) { e.preventDefault(); closePlayer(); return; }
-      return;
-    }
-    const arrow = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key);
-    const free = !document.activeElement || document.activeElement === document.body;
-    const player = $("#player").classList.contains("open"), sheetOpen = $("#sheet").classList.contains("open");
-    // télécommande : première flèche = sur « Écouter » / « Direct », jamais sur « Arrêter »
-    if (arrow && free && !player && !sheetOpen) {
-      const first = $("#view .recstrip [data-play]") || $("#view .hero [data-play]") || $("#view button, #view a[href]");
-      if (first) { e.preventDefault(); first.focus(); return; }
-    }
-    if (!free && arrow) return; // un bouton a la main : les flèches déplacent la sélection
-    if (e.code === "Space") { e.preventDefault(); P.toggle(); }
-    if (e.key === "ArrowLeft") P.jump(-30);
-    if (e.key === "ArrowRight") P.jump(30);
-    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && player) { e.preventDefault(); P.zapFav(e.key === "ArrowDown" ? 1 : -1); }
-  });
+  NAV.bind();
   // la sélection reste visible : ni sous la barre du haut, ni sous les onglets et le mini-lecteur en bas
   document.addEventListener("focusin", (e) => {
     const el = e.target; if (!el || !el.getBoundingClientRect || el.closest("#player,#sheet")) return;
-    const r = el.getBoundingClientRect();
-    const top = ($(".top") ? $(".top").getBoundingClientRect().bottom : 0) + 8;
-    let bottom = innerHeight;
-    for (const sel of ["#tabs", ".mini", "#together-bar"]) {
-      const b = $(sel); if (!b || b.offsetParent === null) continue;
-      const br = b.getBoundingClientRect(); if (br.top > innerHeight / 2) bottom = Math.min(bottom, br.top);
-    }
-    bottom -= 8;
-    if (r.bottom > bottom) window.scrollBy({ top: r.bottom - bottom + 16, behavior: "smooth" });
-    else if (r.top < top) window.scrollBy({ top: r.top - top - 16, behavior: "smooth" });
+    NAV.remember(el); NAV.reveal(el);
   });
+
 }
 function confirmDelete(b) {
   if (b.dataset.armed) return true;
-  b.dataset.armed = "1"; b.style.color = "var(--live)"; toast("Touchez encore pour confirmer");
+  b.dataset.armed = "1"; b.style.color = "var(--live)"; toast("Appuyez encore pour confirmer");
   setTimeout(() => { delete b.dataset.armed; b.style.color = ""; }, 3000);
   return false;
 }
@@ -3064,6 +3039,195 @@ async function init() {
   }
 }
 document.addEventListener("DOMContentLoaded", init);
+
+// ------------------------------------------------------------------ télécommande, clavier, accessibilité
+// Onderra déplace lui-même la sélection aux flèches (les navigateurs des télés ne le font pas) :
+// vers l'élément le plus proche dans la direction, sans sauter vers les barres fixes tant que la page a encore quelque chose.
+const NAV = {
+  FOC: 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  BARS: ".top, #tabs, #mini, #together-bar",
+  kbd: false, mem: {}, opener: null,
+  tv: /SMART-TV|SmartTV|Tizen|Web0S|webOS|NetCast|HbbTV|BRAVIA|AFT[A-Z]|Android TV|GoogleTV|CrKey|VIDAA|Philips|AndroidTV/i.test(navigator.userAgent)
+    || matchMedia("(hover: none) and (pointer: none)").matches,
+  layer() { return $("#sheet").classList.contains("open") ? "sheet" : $("#player").classList.contains("open") ? "player" : ""; },
+  scope() { const l = this.layer(); return l === "sheet" ? $("#sheet .sheet-card") : l === "player" ? $("#player") : document; },
+  // ce qui est derrière une fenêtre ouverte n'est plus atteignable (Tab, lecteurs d'écran, flèches)
+  layers() {
+    const l = this.layer();
+    const keep = l === "sheet" ? ["sheet", "toast", "audio"] : l === "player" ? ["player", "sheet", "toast", "audio"] : null;
+    const els = [...$("#app").children, ...[...document.body.children].filter((x) => x.id !== "app" && x.tagName !== "SCRIPT")];
+    for (const el of els) { const off = !!keep && !keep.includes(el.id) && el.tagName !== "AUDIO"; if (off) el.setAttribute("inert", ""); else el.removeAttribute("inert"); }
+  },
+  visible(el) {
+    if (!el.getClientRects().length || el.closest("[inert], .hidden")) return false;
+    const cs = getComputedStyle(el); return cs.visibility !== "hidden" && cs.display !== "none";
+  },
+  items() {
+    const sc = this.scope();
+    return [...sc.querySelectorAll(this.FOC)].filter((el) => (sc !== document || !el.closest("#player,#sheet")) && this.visible(el));
+  },
+  // les éléments cliquables qui ne sont pas des boutons deviennent atteignables
+  enhance(root = document) {
+    for (const el of root.querySelectorAll('[role=button]:not([tabindex]), [data-pick]:not(button), [data-srcuse]:not(button), [data-gid]:not(button), .tl-bar:not([tabindex])')) {
+      el.tabIndex = 0;
+      if (el.classList.contains("tl-bar")) { el.setAttribute("role", "slider"); el.setAttribute("aria-label", "Position dans l'écoute : flèches gauche et droite pour reculer ou avancer de 30 secondes"); }
+      else if (!el.getAttribute("role")) el.setAttribute("role", "button");
+    }
+  },
+  move(dir) {
+    const cur = document.activeElement, all = this.items();
+    if (!cur || cur === document.body || !all.includes(cur)) return this.first();
+    const c = cur.getBoundingClientRect(), cx = (c.left + c.right) / 2, cy = (c.top + c.bottom) / 2;
+    const inBar = (el) => !!el.closest(this.BARS);
+    const pick = (list, strictRow) => {
+      let best = null, bs = Infinity;
+      for (const el of list) {
+        if (el === cur || el.contains(cur) || cur.contains(el)) continue;
+        // une carte cliquable compte comme un seul arrêt : ses petits boutons s'atteignent depuis la carte, par la droite
+        const card = el.parentElement && el.parentElement.closest('[role=button][tabindex="0"]');
+        if (card && card !== cur && !card.contains(cur) && list.includes(card)) continue;
+        const r = el.getBoundingClientRect(), x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+        let prim, orth;
+        if (dir === "down") { if (y <= cy + 1 || r.top < c.top + 2) continue; prim = Math.max(0, r.top - c.bottom); orth = Math.max(0, r.left - c.right, c.left - r.right); }
+        else if (dir === "up") { if (y >= cy - 1 || r.bottom > c.bottom - 2) continue; prim = Math.max(0, c.top - r.bottom); orth = Math.max(0, r.left - c.right, c.left - r.right); }
+        else if (dir === "right") { if (x <= cx + 1 || r.left < c.left + 2) continue; prim = Math.max(0, r.left - c.right); orth = Math.max(0, r.top - c.bottom, c.top - r.bottom); if (strictRow && orth > 0) continue; }
+        else { if (x >= cx - 1 || r.right > c.right - 2) continue; prim = Math.max(0, c.left - r.right); orth = Math.max(0, r.top - c.bottom, c.top - r.bottom); if (strictRow && orth > 0) continue; }
+        const along = dir === "up" || dir === "down" ? Math.abs(x - cx) : Math.abs(y - cy);
+        const sc = prim + orth * 4 + along * 0.15;
+        if (sc < bs) { bs = sc; best = el; }
+      }
+      return best;
+    };
+    const horiz = dir === "left" || dir === "right";
+    let next;
+    if (this.layer() || inBar(cur)) next = pick(all, horiz) || (horiz ? null : pick(all, false));
+    else next = pick(all.filter((el) => !inBar(el)), horiz) || (horiz ? null : pick(all.filter(inBar), false));
+    if (!next) {
+      // rien plus bas : on fait défiler pour lire la suite
+      if (!this.layer() && (dir === "down" || dir === "up")) window.scrollBy({ top: (dir === "down" ? 1 : -1) * innerHeight * 0.4, behavior: "smooth" });
+      return;
+    }
+    this.go(next);
+  },
+  // la sélection reste visible : ni sous la barre du haut, ni sous les onglets, le mini-lecteur ou la barre « ensemble »
+  reveal(el) {
+    if (!el || el.closest("#player,#sheet") || el.closest(this.BARS)) return;
+    const r = el.getBoundingClientRect();
+    const top = ($(".top") ? $(".top").getBoundingClientRect().bottom : 0) + 8;
+    let bottom = innerHeight;
+    for (const sel of ["#tabs", ".mini", "#together-bar"]) {
+      const b = $(sel); if (!b || b.offsetParent === null || b.classList.contains("hidden")) continue;
+      const br = b.getBoundingClientRect(); if (br.top > innerHeight / 2 && br.left < r.right && br.right > r.left) bottom = Math.min(bottom, br.top);
+    }
+    bottom -= 8;
+    if (r.bottom > bottom) window.scrollBy({ top: r.bottom - bottom + 16, behavior: "smooth" });
+    else if (r.top < top) window.scrollBy({ top: r.top - top - 16, behavior: "smooth" });
+  },
+  go(el) {
+    // une liste qui défile de côté (filtres, zapping) suit la sélection, sans toucher au défilement de la page
+    let p = el.parentElement;
+    while (p && p !== document.body) {
+      const cs = getComputedStyle(p);
+      if (/(auto|scroll)/.test(cs.overflowX) && p.scrollWidth > p.clientWidth + 2) {
+        const r = el.getBoundingClientRect(), pr = p.getBoundingClientRect();
+        if (r.left < pr.left + 8) p.scrollLeft -= pr.left + 24 - r.left; else if (r.right > pr.right - 8) p.scrollLeft += r.right - pr.right + 24;
+      }
+      if (/(auto|scroll)/.test(cs.overflowY) && p.scrollHeight > p.clientHeight + 2) {
+        const r = el.getBoundingClientRect(), pr = p.getBoundingClientRect();
+        if (r.top < pr.top + 8) p.scrollTop -= pr.top + 24 - r.top; else if (r.bottom > pr.bottom - 8) p.scrollTop += r.bottom - pr.bottom + 24;
+      }
+      p = p.parentElement;
+    }
+    el.focus({ preventScroll: true });
+  },
+  // premier appui : dans une fenêtre, son premier bouton ; dans le lecteur, Lecture ; sur une page, « Écouter » / « Direct », jamais « Arrêter »
+  first() {
+    const l = this.layer();
+    const el = l === "sheet" ? this.items()[0]
+      : l === "player" ? $("#player [data-act=play]")
+      : this.recall() || $("#view .recstrip [data-play]") || $("#view .hero [data-play]") || this.items().find((x) => x.closest("#view")) || this.items()[0];
+    if (el) this.go(el);
+  },
+  // on se souvient de la sélection de chaque page, pour la retrouver après un rafraîchissement ou au retour sur la page
+  key(el) {
+    for (const a of el.attributes) if (a.name.startsWith("data-") && a.name !== "data-tone" && a.name !== "data-armed") return `${el.tagName.toLowerCase()}[${a.name}="${CSS.escape(a.value)}"]`;
+    if (el.getAttribute("href")) return `a[href="${CSS.escape(el.getAttribute("href"))}"]`;
+    if (el.id) return "#" + CSS.escape(el.id);
+    return null;
+  },
+  remember(el) {
+    if (!el.closest("#view")) return;
+    const k = this.key(el); if (!k) return;
+    const same = [...$("#view").querySelectorAll(k)];
+    this.mem[location.hash || "#/"] = { k, i: Math.max(0, same.indexOf(el)) };
+  },
+  recall() {
+    const m = this.mem[location.hash || "#/"]; if (!m) return null;
+    let same; try { same = [...$("#view").querySelectorAll(m.k)].filter((x) => this.visible(x)); } catch (_) { return null; }
+    return same[Math.min(m.i, same.length - 1)] || null;
+  },
+  restoreSoon() {
+    if (!this.kbd) return;
+    clearTimeout(this.rt);
+    this.rt = setTimeout(() => {
+      if (this.layer() || (document.activeElement && document.activeElement !== document.body)) return;
+      const el = this.recall(); if (el) { this.go(el); setTimeout(() => this.reveal(el), 400); }
+    }, 80);
+  },
+  setKbd(on) { if (this.kbd === on) return; this.kbd = on; document.documentElement.classList.toggle("kbd", on); },
+  bind() {
+    document.documentElement.classList.toggle("tv", this.tv);
+    if (this.tv) this.setKbd(true);
+    this.enhance();
+    new MutationObserver(() => {
+      this.enhance();
+      // la page s'est rafraîchie sous la sélection : on la remet au même endroit
+      if (this.kbd && !this.layer() && (!document.activeElement || document.activeElement === document.body)) this.restoreSoon();
+    }).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("pointerdown", (e) => { if (!this.tv && e.pointerType !== "") this.setKbd(false); }, true);
+    document.addEventListener("keydown", (e) => this.key_(e));
+  },
+  key_(e) {
+    const k = e.key, code = e.keyCode;
+    const dirs = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+    const dir = dirs[k];
+    if (dir || k === "Tab" || k === "Enter") this.setKbd(true);
+    const t = e.target, field = t.closest && t.closest("input,select,textarea");
+    const back = k === "Escape" || k === "GoBack" || k === "BrowserBack" || k === "Backspace" && !field || code === 461 || code === 10009;
+    if (back) {
+      if (this.layer() === "sheet") { e.preventDefault(); closeSheet(); return; }
+      if (this.layer() === "player") { e.preventDefault(); closePlayer(); return; }
+      if (field && k === "Escape") { t.blur(); return; }
+      if (k === "Backspace") { e.preventDefault(); history.back(); }
+      return; // sinon : le navigateur revient à la page précédente
+    }
+    // touches multimédia de la télécommande
+    const media = { MediaPlayPause: "toggle", MediaPlay: "play", MediaPause: "pause", MediaStop: "pause", MediaFastForward: "fwd", MediaRewind: "rew",
+      MediaTrackNext: "next", MediaTrackPrevious: "prev", ChannelUp: "prev", ChannelDown: "next" }[k]
+      || { 179: "toggle", 415: "play", 19: "pause", 413: "pause", 417: "fwd", 412: "rew", 427: "prev", 428: "next" }[code];
+    if (media && !field) {
+      e.preventDefault();
+      if (!P.cur) return;
+      const a = audio();
+      if (media === "toggle") P.toggle(); else if (media === "play") { if (a.paused) P.toggle(); } else if (media === "pause") { if (!a.paused) P.toggle(); }
+      else if (media === "fwd") P.jump(30); else if (media === "rew") P.jump(-30); else P.zapFav(media === "next" ? 1 : -1);
+      return;
+    }
+    if (field) {
+      // dans un champ : haut/bas sortent du champ, gauche/droite restent pour le texte
+      if ((dir === "up" || dir === "down") && t.tagName !== "TEXTAREA" && t.tagName !== "SELECT") { e.preventDefault(); this.move(dir); }
+      else if (t.tagName === "SELECT" && dir) { e.preventDefault(); this.move(dir); }
+      return;
+    }
+    // poste de radio : gauche/droite accordent quand la sélection est sur le poste
+    if (document.body.classList.contains("poste-on") && (dir === "left" || dir === "right") && (t === document.body || t.closest("[data-pz]"))) return;
+    if (dir && t.classList && t.classList.contains("tl-bar") && (dir === "left" || dir === "right")) { e.preventDefault(); P.jump(dir === "left" ? -30 : 30); return; }
+    if (dir) { e.preventDefault(); this.move(dir); return; }
+    if ((k === "Enter" || k === " ") && t !== document.body && t.getAttribute && t.getAttribute("role") === "button" && !/^(BUTTON|A)$/.test(t.tagName)) { e.preventDefault(); t.click(); return; }
+    if (k === " " && (t === document.body || !t.closest)) { e.preventDefault(); P.toggle(); }
+  },
+};
+
 
 // ---- Écouter ensemble : plusieurs appareils sur la même radio ou le même enregistrement, à la même seconde.
 // Le serveur garde l'état commun (quoi, position, lecture/pause, à quelle heure) ; chaque appareil s'y cale

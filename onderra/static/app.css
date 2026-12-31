@@ -825,3 +825,13 @@ a.mrow { text-decoration: none; }
 .cast-item input { accent-color: var(--accent); flex: none; }
 .together-bar .tg-n { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--card); border: 1px solid var(--line); color: var(--text); font-size: 17px; line-height: 1; }
 .together-bar .tg-lag { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); min-width: 46px; text-align: center; }
+
+/* télécommande et clavier : la sélection se voit toujours */
+html.kbd :focus { outline: 3px solid var(--accent) !important; outline-offset: 2px; box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 28%, transparent) !important; }
+html.kbd input:focus, html.kbd select:focus, html.kbd textarea:focus { outline-offset: 0; }
+html.kbd .st:focus, html.kbd .nowc:focus, html.kbd .zs:focus { transform: scale(1.04); z-index: 3; position: relative; }
+html.kbd .tl-bar:focus { outline-offset: 6px; }
+html:not(.kbd) :focus:not(:focus-visible) { outline: none; }
+html.tv .tabs a span { font-size: 15px; }
+html.tv .icon-btn { min-width: 48px; min-height: 48px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
